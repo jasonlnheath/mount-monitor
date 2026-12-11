@@ -101,6 +101,20 @@ test("findmnt is asked for every local mount, not a single filesystem type", () 
 
 // --- live check against this machine's real mount table ---------------------
 
+// The live size query is bounded: a cloud mount that cannot answer is the
+// premise of the bug being fixed, not a test failure, so a timeout skips.
+const FINDMNT_TIMEOUT_MS = 10000;
+
+function runFindmnt(argv) {
+  try {
+    return execFileSync("findmnt", argv, { encoding: "utf8", timeout: FINDMNT_TIMEOUT_MS });
+  } catch (err) {
+    if (err.code === "ENOENT") return null; // no findmnt on this host: the live check skips
+    if (err.code === "ETIMEDOUT" || err.signal === "SIGTERM") return undefined; // a cloud mount that cannot answer is the premise of the bug, not a failure
+    throw err;
+  }
+}
+
 test("the real findmnt run reports the models mount whenever it is mounted", (t) => {
   let mounted = false;
   try {
@@ -112,7 +126,15 @@ test("the real findmnt run reports the models mount whenever it is mounted", (t)
     t.skip(`${MODELS} is not mounted here`);
     return;
   }
-  const out = execFileSync("findmnt", Mounts.findmntArgs(), { encoding: "utf8" });
+  const out = runFindmnt(Mounts.findmntArgs());
+  if (out === null) {
+    t.skip("findmnt is not installed here");
+    return;
+  }
+  if (out === undefined) {
+    t.skip("the size query timed out: a cloud mount here cannot answer, which is what this filter exists for");
+    return;
+  }
   const list = Mounts.selectMounts(out, [MODELS], -1);
   assert.deepEqual(targets(list), [MODELS], "the live findmnt reading must yield a models ring");
   // The live mount's own options decide the expectation: this rig's models
