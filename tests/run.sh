@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mount Monitor checks: the node tests over mounts.js (mount filter, alert
-# bands, alert text, partition onboarding, block-event detection, the VRAM
+# bands, alert text, partition onboarding, block-event detection, the cloud and
+# network filesystem types the size read is never asked about, the VRAM
 # headroom telltale's floor, guarded crossings, parser and copy) plus the node
 # tests over ringkit.js - the repo's shared decision kernel, whose own contracts
 # are pinned at the repo root because Mount Monitor is its future second
