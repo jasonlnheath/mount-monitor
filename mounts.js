@@ -3,11 +3,13 @@
 // Imported by MountMonitor.qml (import "mounts.js" as Mounts) and loaded by
 // tests/mounts.test.mjs, tests/onboarding.test.mjs, tests/settings.test.mjs,
 // tests/click.test.mjs, tests/label-injection.test.mjs,
-// tests/spaced-mountpoint.test.mjs, and tests/vram.test.mjs, so the plugin
+// tests/spaced-mountpoint.test.mjs, tests/vram.test.mjs, and
+// tests/cloud-mounts.test.mjs, so the plugin
 // settings recovery, the mount filter, the alert bands, the alert text, the argv
 // a clicked notification runs, the partition scan, the once-only onboarding
 // memory, the VRAM headroom telltale (the floor, the guarded crossings, the
-// nvidia-smi argv and parser, the telltale copy), and the trust boundary
+// nvidia-smi argv and parser, the telltale copy), the cloud and network
+// filesystem types the size read is never asked about, and the trust boundary
 // between the plugin's own instructions and what a device calls itself are
 // testable without a running shell. Pure functions only: no QML objects, no
 // state. The widget keeps the state (bands, alert queue, processes) and
@@ -114,12 +116,27 @@ function normalizeNumber(raw, fallback) {
   return value === null ? fallback : value
 }
 
-// The findmnt arguments the widget runs. There is no filesystem-type filter
-// here on purpose: the ring filter lives in isRingable(), so a fixed disk mount
-// that is not btrfs - the read-only NTFS partition holding the models - reaches
-// the parser instead of being hidden by findmnt.
-function findmntArgs() {
-  return ["-rn", "-o", "SOURCE,TARGET,FSTYPE,USED,AVAIL,USE%,OPTIONS"]
+// The findmnt arguments the widget runs. USED, AVAIL and USE% are not table
+// data: for every filesystem it prints, findmnt asks that filesystem for its
+// own numbers (statfs), and on a cloud or network mount the answer comes from
+// a userspace server or a round trip - a slow one leaves findmnt in D state
+// for minutes with the bar as its parent, which is the hung-task fault the
+// sibling plugin reports. findmnt's own negated type list is the only place
+// that can be decided, because by the time a row is printed the stat has
+// already happened. `seen` is what this machine was last seen mounting (the
+// FSTYPE-only reading's text, or its canonical list); it only ever adds cloud
+// types to the exclusion, because findmntSkipTypes only accepts names the
+// cloud rule below matches. No ring is lost to it: the ring filter still lives
+// in isRingable(), a ring requires a SOURCE under /dev/ and no cloud or
+// network mount has one, and no local or pseudo filesystem type is ever
+// excluded - so a fixed disk mount that is not btrfs, the read-only NTFS
+// partition holding the models, still reaches the parser.
+function findmntArgs(seen) {
+  var argv = ["-rn", "-o", "SOURCE,TARGET,FSTYPE,USED,AVAIL,USE%,OPTIONS"]
+  var skip = findmntSkipTypes(seen)
+  // mount(8): a type list prefixed with `no` is everything EXCEPT those types.
+  if (skip.length > 0) argv.push("-t", "no" + skip.join(",no"))
+  return argv
 }
 
 // findmnt's columns, back to the paths they name. findmnt hex-escapes every byte
@@ -186,6 +203,145 @@ function utf8Decode(bytes) {
     }
   }
   return out
+}
+
+// --- what the size read is never asked about --------------------------------
+//
+// The sweep's findmnt asks every filesystem it prints for USED, AVAIL and
+// USE%: those are statfs calls, answered on a FUSE mount by a userspace server
+// and on a network mount by a round trip. A cloud mount that is slow to answer
+// leaves findmnt in D state inside fuse_statfs for minutes - long enough for
+// the kernel's hung-task report to name findmnt with the bar as its parent,
+// which is the fault code the sibling plugin reads - and the whole sweep is
+// dead while it lasts. This plugin watches local drives, so it has no reason
+// to ask. Post-filtering the rows would be too late: the stat has already
+// happened by then, so findmnt's own type filter is the only place the
+// decision can live.
+//
+// Nothing the bar can draw is lost by it: a ring requires a SOURCE under
+// /dev/ (isRingable), and no FUSE or network mount has one - their sources
+// are `pCloud.fs`, `plexbox:/mnt/media`, `//server/share`, `user@host:/dir`.
+// The filter drops rows the bar was never going to show.
+//
+// The same rule lives in memory-monitor/memory.js, where it was commissioned:
+// the two plugins are independent installs, so each carries its own copy.
+
+// A type name longer than this is not a filesystem type anybody named; it is a
+// line this file should not put in an argv at all. 64 is generous against the
+// longest name mount(8) can derive - `fuse.` plus a helper binary - while
+// still refusing a line that is really something else.
+var FSTYPE_MAX = 64
+
+// A filesystem type name as mount(8) spells it: a word of letters, digits,
+// `.`, `_`, `+` and `-`. The type name is kernel data - whoever mounted the
+// filesystem chose the helper that named it - so it is validated before it
+// can name something the sweep is told to skip, and a name that is not a
+// plain type name is simply not excluded.
+var FSTYPE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
+
+// The filesystem types the sweep refuses to ask about, lowercase: findmnt's
+// type match is case-insensitive (`noFUSE` skips `fuse`, `nofuse.pcloud.appimage`
+// skips `fuse.pCloud.AppImage`) and its `no` prefix is not, so the names go out
+// lowercase behind a lowercase `no`.
+//
+// The FUSE entries are the rule, not a wildcard: `fuse` itself, and every
+// `fuse.<helper>` name findmnt derives from /sbin/mount.<helper> - that is
+// isCloudFstype below. The explicit `fuse.*` names are here so the FIRST sweep
+// after a shell start already skips the common helpers, before this machine's
+// own type read has landed; from the second sweep on, whatever a user installs
+// next is named by the read. The rest are the kernel's network and cluster
+// clients, by their own type name.
+//
+// `virtiofs` is deliberately NOT here: on a VM it can be the root filesystem
+// itself, it is not answered over a network, and skipping it would take a
+// ring away.
+var CLOUD_FSTYPES = [
+  "cifs", "smb", "smb2", "smb3", "smbfs", "ncpfs", "afs",
+  "nfs", "nfs4", "9p", "plan9", "coda",
+  "ceph", "cephfs", "lustre", "glusterfs", "ocfs2", "gfs2",
+  "davfs", "webdav", "sshfs", "rclone", "s3fs", "orangefs",
+  "fuse", "fuse.rclone", "fuse.sshfs", "fuse.s3fs", "fuse.davfs",
+  "fuse.portal", "fuse.gvfsd-fuse", "fuse.glusterfs", "fuse.orangefs",
+]
+
+// A mount table's type name, made safe to put in an argv: unescaped the way
+// every findmnt column is, trimmed, capped, and checked against mount(8)'s
+// shape.
+function sanitizeFstype(value) {
+  var text = unescapeFindmnt(value).trim()
+  if (text.length === 0 || text.length > FSTYPE_MAX) return ""
+  return FSTYPE_NAME_PATTERN.test(text) ? text : ""
+}
+
+// Which filesystem types the sweep never asks about: FUSE in every shape - the
+// plain type and every `fuse.<helper>` subtype - plus the network and cluster
+// clients named above. Case-insensitively, because the kernel and mount(8)
+// disagree about case.
+function isCloudFstype(fstype) {
+  var name = sanitizeFstype(fstype)
+  if (name.length === 0) return false
+  var lower = name.toLowerCase()
+  if (lower === "fuse" || lower.indexOf("fuse.") === 0) return true
+  return CLOUD_FSTYPES.indexOf(lower) >= 0
+}
+
+// The cheap read: findmnt's mount table, one column, no size column anywhere
+// in the argv, so findmnt asks no filesystem anything. `-u` is not cosmetic:
+// without it findmnt may truncate a column it has a width for, and a
+// truncated type name would not match anything.
+function mountTypesArgs() {
+  return ["-rn", "-u", "-o", "FSTYPE"]
+}
+
+// Split whatever the caller has - the raw type reading, the canonical list
+// this file produced, or a list of names - into candidate type names.
+function fstypeNames(value) {
+  var out = []
+  if (Array.isArray(value)) {
+    for (var i = 0; i < value.length; i++) {
+      var name = sanitizeFstype(value[i])
+      if (name.length > 0 && out.indexOf(name) < 0) out.push(name)
+    }
+    return out
+  }
+  if (value === undefined || value === null) return out
+  var parts = String(value).split(/[\r\n,]+/)
+  for (var j = 0; j < parts.length; j++) {
+    var item = sanitizeFstype(parts[j])
+    if (item.length > 0 && out.indexOf(item) < 0) out.push(item)
+  }
+  return out
+}
+
+// The exact type names this findmnt must not be asked about: the named
+// defaults always, plus every type this machine was last seen mounting that
+// the cloud rule matches. Sorted and deduplicated, so the list is one stable
+// string sweep after sweep and changes only when the machine's own mounts
+// change - and so a local type can never get in here, whatever the reading
+// contained.
+function findmntSkipTypes(seen) {
+  var out = CLOUD_FSTYPES.slice(0)
+  var names = fstypeNames(seen)
+  for (var i = 0; i < names.length; i++) {
+    var lower = names[i].toLowerCase()
+    if (!isCloudFstype(lower)) continue
+    if (out.indexOf(lower) < 0) out.push(lower)
+  }
+  return out.sort()
+}
+
+// The same list as the one string the widget holds and compares, so a sweep
+// that changed nothing does not re-decide what the size read asks for.
+function findmntSkipList(seen) {
+  return findmntSkipTypes(seen).join(",")
+}
+
+// What the log says when the list changes. Copy lives here, like every other
+// sentence in this file.
+function skipListLogText(skipList) {
+  var names = fstypeNames(String(skipList).split(","))
+  if (names.length === 0) return "the sweep asks every mount: no type is excluded"
+  return "the sweep never asks these filesystem types: " + names.join(", ")
 }
 
 // One findmnt row, in the column order findmntArgs() asks for. Rows without a

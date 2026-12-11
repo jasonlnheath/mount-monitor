@@ -86,7 +86,8 @@ two plugins, two jobs, one shared `ringkit.js`.
 directory, so node 22 runs it too) over the fixtures in
 `tests/fixtures/` (`findmnt` rows, `lsblk -P` rows, real `udevadm monitor` lines)
 plus live `findmnt` and `lsblk` checks that skip when the mount or the tool is
-absent, a live check in `tests/click.test.mjs` that runs the notification
+absent or a live size read times out on a cloud or network mount that cannot
+answer, a live check in `tests/click.test.mjs` that runs the notification
 service's own `parseExecArgv` against the plugin's hint (skips where the shell is
 not installed), the block-event detection decisions in `tests/detect.test.mjs`
 (including a live `udevadm monitor` + `udisksctl loop-setup` plug that skips where

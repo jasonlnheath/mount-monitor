@@ -702,7 +702,8 @@ function hdAlertSuppressed(target, mountMonitorTargets) {
 // findmnt. The argv is fixed and carries no configured mount path: a user-set
 // path must never reach argv. Rows are filtered in JS against the watch list.
 // `-b` gives exact byte sizes, which is what the baseline log needs; `USE%` is
-// what the band reads.
+// what the band reads. `-t no<type>,...` keeps the gauge from asking a cloud or
+// network mount for its size at all; see the next block.
 // ---------------------------------------------------------------------------
 
 var FINDMNT_COLUMNS = [
@@ -725,8 +726,176 @@ var FINDMNT_COLUMNS = [
 // below correct. Escaping survives --raw (a PARTLABEL of `Basic data partition`
 // still arrives as `Basic\x20data\x20partition`), so unescapeFindmnt still has
 // work to do and no column can smuggle a space.
-function findmntArgs() {
-  return ["-rn", "-b", "--raw", "-o", FINDMNT_COLUMNS.join(",")];
+//
+// `seen` is what this machine was last seen mounting: the cheap FSTYPE-only
+// reading's text (or its already-canonical list). It only ever ADDS cloud
+// types to the exclusion; a local type in it changes nothing, because
+// `findmntSkipTypes` only accepts names the cloud rule below matches.
+function findmntArgs(seen) {
+  const argv = ["-rn", "-b", "--raw", "-o", FINDMNT_COLUMNS.join(",")];
+  const skip = findmntSkipTypes(seen);
+  // mount(8): a type list prefixed with `no` is everything EXCEPT those types.
+  // The filter runs while findmnt walks the mount table, before any column is
+  // evaluated, so a skipped mount is never asked for its size.
+  if (skip.length > 0) argv.push("-t", "no" + skip.join(",no"));
+  return argv;
+}
+
+// ---------------------------------------------------------------------------
+// What the gauge never asks.
+//
+// USED, AVAIL and USE% are not table data: for every filesystem it prints,
+// findmnt asks that filesystem for its own numbers (statfs). On a FUSE mount the
+// question is answered by a userspace server, and on a network mount by a round
+// trip. A cloud mount that is slow to answer leaves findmnt in D state inside
+// fuse_statfs for minutes - long enough for the kernel's hung-task report to
+// name findmnt, which is the fault code this plugin itself reports - and the
+// whole HD reading is dead while it lasts. The gauge reads local drives only,
+// so it has no reason to ask.
+//
+// Measured on the rig with a shim in front of statvfs, against this plugin's own
+// argv: the unfiltered reading makes 159 statfs calls, 30 of them on cloud
+// mounts - pCloud (fuse), five rclone crypt mounts and the server media mount
+// (fuse.rclone), portal, gvfs, pCloud's own AppImage mount. With the type filter
+// in the same argv it makes 129 calls and not one of them leaves the machine.
+// `findmnt -rn -u -o FSTYPE` - what mountTypesArgs returns - makes none at all: it
+// walks the mount table and prints what the table already says, which is why the
+// type read below is safe to run every cycle.
+//
+// Post-filtering the rows would be too late - by then the stat has happened.
+// findmnt's own type filter is the only place this can be decided, and its type
+// match is exact: `-t 'fuse.*'` matches nothing on this rig, so a FUSE subtype
+// is excluded by its own name. The names on the machine come from the cheap read
+// above; the names below are the ones excluded before that read has landed, and
+// on a machine that mounts nothing of the kind they ask for nothing (verified on
+// the rig: the row set with and without a longer list is identical).
+//
+// Nothing the gauge can draw is lost by it: a drive row already requires a
+// SOURCE under /dev/ (hdCandidate / isRealDevice), and no FUSE or network mount
+// has one - their sources are `pCloud.fs`, `plexbox:/mnt/media`,
+// `//server/share`, `user@host:/dir`. The filter drops rows the gauge was never
+// going to show.
+// ---------------------------------------------------------------------------
+
+// A type name longer than this is not a filesystem type anybody named; it is a
+// line this file should not put in an argv at all. 64 is generous against the
+// longest name mount(8) can derive - `fuse.` plus a helper binary - while still
+// refusing a line that is really something else.
+var FSTYPE_MAX = 64;
+// A filesystem type name as mount(8) spells it: a word of letters, digits, `.`,
+// `_`, `+` and `-`. The type name is kernel data - whoever mounted the filesystem
+// chose the helper that named it - so it is validated before it can name
+// something the gauge is asked to skip, and a name that is not a plain type name
+// is simply not excluded.
+var FSTYPE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+
+// The filesystem types the gauge refuses to ask about, lowercase: findmnt's type
+// match is case-insensitive (`noFUSE` skips `fuse`, `nofuse.pcloud.appimage`
+// skips `fuse.pCloud.AppImage`) and its `no` prefix is not, so the names go out
+// lowercase behind a lowercase `no`.
+//
+// The FUSE entries are the rule, not a wildcard: `fuse` itself, and every
+// `fuse.<helper>` name findmnt derives from /sbin/mount.<helper> - that is
+// `isCloudFstype` below. The explicit `fuse.*` names are here so the FIRST
+// reading after a shell start already skips the common helpers, before this
+// machine's own type read has landed; from the second reading on, whatever a
+// user installs next is named by the read. The rest are the kernel's network and
+// cluster clients, by their own type name.
+//
+// `virtiofs` is deliberately NOT here: on a VM it can be the root filesystem
+// itself, it is not answered over a network, and skipping it would take the
+// gauge's own root reading away.
+var CLOUD_FSTYPES = [
+  "cifs", "smb", "smb2", "smb3", "smbfs", "ncpfs", "afs",
+  "nfs", "nfs4", "9p", "plan9", "coda",
+  "ceph", "cephfs", "lustre", "glusterfs", "ocfs2", "gfs2",
+  "davfs", "webdav", "sshfs", "rclone", "s3fs", "orangefs",
+  "fuse", "fuse.rclone", "fuse.sshfs", "fuse.s3fs", "fuse.davfs",
+  "fuse.portal", "fuse.gvfsd-fuse", "fuse.glusterfs", "fuse.orangefs",
+];
+
+// A mount table's type name, made safe to put in an argv: unescaped the way every
+// findmnt column is, trimmed, capped, and checked against mount(8)'s shape.
+function sanitizeFstype(value) {
+  const text = unescapeFindmnt(asString(value)).trim();
+  if (text.length === 0 || text.length > FSTYPE_MAX) return "";
+  return FSTYPE_NAME_PATTERN.test(text) ? text : "";
+}
+
+// Which filesystem types the gauge never asks about: FUSE in every shape - the
+// plain type and every `fuse.<helper>` subtype - plus the network and cluster
+// clients named above. Case-insensitively, because the kernel and mount(8)
+// disagree about case.
+function isCloudFstype(fstype) {
+  const name = sanitizeFstype(fstype);
+  if (name.length === 0) return false;
+  const lower = name.toLowerCase();
+  if (lower === "fuse" || lower.indexOf("fuse.") === 0) return true;
+  return CLOUD_FSTYPES.indexOf(lower) >= 0;
+}
+
+// The cheap read: findmnt's mount table, one column, no size column anywhere in
+// the argv, so findmnt asks no filesystem anything.
+function mountTypesArgs() {
+  // `-u` is not cosmetic either: without it findmnt may truncate a column it
+  // has a width for, and a truncated type name would not match anything.
+  return ["-rn", "-u", "-o", "FSTYPE"];
+}
+
+// One type name per line. Unescaped, validated, deduplicated.
+function parseFstypes(text) {
+  const out = [];
+  const lines = asString(text).split(/\r?\n/);
+  for (const line of lines) {
+    const name = sanitizeFstype(line);
+    if (name.length === 0) continue;
+    if (out.indexOf(name) < 0) out.push(name);
+  }
+  return out;
+}
+
+// Split whatever the caller has - the raw type reading, the canonical list this
+// file produced, or a list of names - into candidate type names.
+function fstypeNames(value) {
+  const list = asList(value);
+  if (list !== null) return list.map(item => sanitizeFstype(item)).filter(n => n.length > 0);
+  if (value === undefined || value === null) return [];
+  const parts = asString(value).split(/[\r\n,]+/);
+  const out = [];
+  for (const part of parts) {
+    const name = sanitizeFstype(part);
+    if (name.length > 0) out.push(name);
+  }
+  return out;
+}
+
+// The exact type names this findmnt must not be asked about: the named defaults
+// always, plus every type this machine was last seen mounting that the cloud
+// rule matches. Sorted and deduplicated, so the list is one stable string cycle
+// after cycle and changes only when the machine's own mounts change - and so a
+// local type can never get in here, whatever the reading contained.
+function findmntSkipTypes(seen) {
+  const out = CLOUD_FSTYPES.slice();
+  for (const name of fstypeNames(seen)) {
+    const lower = name.toLowerCase();
+    if (!isCloudFstype(lower)) continue;
+    if (out.indexOf(lower) < 0) out.push(lower);
+  }
+  return out.sort();
+}
+
+// The same list as the one string the widget holds and compares, so a poll that
+// changed nothing does not re-decide what the size read asks for.
+function findmntSkipList(seen) {
+  return findmntSkipTypes(seen).join(",");
+}
+
+// What the log says when the list changes. Copy lives here, like every other
+// sentence in this file.
+function skipListLogText(skipList) {
+  const names = fstypeNames(String(skipList).split(","));
+  if (names.length === 0) return "gauge asks every mount: no type is excluded";
+  return "gauge never asks these filesystem types: " + names.join(", ");
 }
 
 function parseRows(text) {
@@ -3297,6 +3466,14 @@ var DEGRADATIONS = {
   "wedged-process": {
     surface: "console + detail window",
     text: "A reader process hit its timeout and was killed. The next poll continues; the reading is stale, not zero.",
+  },
+  // The mount-table type read that decides what the size read may not be asked
+  // about. When it cannot read, the gauge keeps the named cloud and network
+  // exclusions it already knows and adds nothing new from this machine - it does
+  // not fall back to asking every mount.
+  "mount-types-unreadable": {
+    surface: "console (once per shell session)",
+    text: "No mount-type reading: findmnt could not print the mount table's type column. The drive reading keeps the cloud and network mounts it refuses to ask about, and learns no new ones from this machine.",
   },
   "log-append-failed": {
     surface: "console + detail window",

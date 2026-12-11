@@ -98,7 +98,12 @@ up, detection is the sweep again and nothing else about the widget changes. Set
 path and only mounts you configure are shown. A
 configured mount that is not currently mounted simply has no ring. Virtual
 filesystems — tmpfs, proc, sysfs, cgroup2, overlay, and anything else without a
-device behind it — never draw a ring, even when configured.
+device behind it — never draw a ring, even when configured. The sweep's
+`findmnt` read never asks a cloud or network mount for its size either: FUSE
+and network filesystem types (rclone, sshfs, pCloud, NFS, CIFS and the like)
+are excluded from the read itself, so a slow cloud mount cannot stall the bar —
+and nothing is lost to it, because a cloud mount has no device behind it and
+never drew a ring.
 
 ## What a clicked alert sends your agent
 
@@ -251,7 +256,8 @@ Everything a clicked notification asks for lives in `skills/`, agent-agnostic
 ## Development
 
 The mount filter, the 80/90/98 bands, the alert text, the partition onboarding
-decisions, the block-event detection timings, and the VRAM telltale's floor,
+decisions, the block-event detection timings, the cloud and network filesystem
+types the size read is never asked about, and the VRAM telltale's floor,
 guarded crossings, parser, and copy live in `mounts.js`, which
 `MountMonitor.qml` imports and the tests load directly:
 
@@ -262,7 +268,8 @@ bash tests/run.sh
 That runs `node --test tests/*.test.mjs` (the files named, not the directory,
 so node 22 runs it too) against the fixtures in `tests/fixtures/` (plus
 live `findmnt` and `lsblk` checks that skip when a mount or the tool is not
-present) and, when Qt's `qmllint` is installed, checks that `MountMonitor.qml`,
+present, or the size read times out on a mount that cannot answer) and, when
+Qt's `qmllint` is installed, checks that `MountMonitor.qml`,
 `VramSymbol.qml`, `VramPanel.qml` and `CardBar.qml` parse and their `mounts.js`
 imports resolve. `testPct` is a setting for trying a band out:
 `{ "id": "io.github.jasonlnheath.mount-monitor", "testPct": 98 }`

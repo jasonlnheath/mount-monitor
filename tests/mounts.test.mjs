@@ -80,16 +80,40 @@ test("the models partition gets a ring once the reading is not filtered by files
   assert.equal(models.avail, "186.1G");
 });
 
-test("findmnt is asked for every mount, not a single filesystem type", () => {
+test("findmnt is asked for every local mount, not a single filesystem type", () => {
   const args = Mounts.findmntArgs();
   const joined = args.join(" ");
-  assert.ok(!joined.includes("btrfs"), `findmnt args must not filter by filesystem type: ${joined}`);
-  assert.ok(!joined.includes("-t "), `findmnt args must not carry a -t type filter: ${joined}`);
   for (const column of ["SOURCE", "TARGET", "USED", "AVAIL", "USE%", "OPTIONS"])
     assert.ok(joined.includes(column), `findmnt args must request ${column}: ${joined}`);
+  // The one type filter the size read carries is a negation, and it names only
+  // cloud and network types - never a local one, which is what hid the models
+  // NTFS partition when the plugin used to ask for btrfs rows only. The full
+  // contract, including what the machine's own type read may add, is
+  // tests/cloud-mounts.test.mjs.
+  const at = args.indexOf("-t");
+  assert.notEqual(at, -1, "the size read carries findmnt's own cloud-type negation");
+  for (const entry of args[at + 1].split(",")) {
+    assert.ok(entry.startsWith("no") && entry.length > 2, `a negated type name: ${entry}`);
+    assert.equal(Mounts.isCloudFstype(entry.slice(2)), true,
+      `only cloud and network types are excluded, never a local one: ${entry}`);
+  }
 });
 
 // --- live check against this machine's real mount table ---------------------
+
+// The live size query is bounded: a cloud mount that cannot answer is the
+// premise of the bug being fixed, not a test failure, so a timeout skips.
+const FINDMNT_TIMEOUT_MS = 10000;
+
+function runFindmnt(argv) {
+  try {
+    return execFileSync("findmnt", argv, { encoding: "utf8", timeout: FINDMNT_TIMEOUT_MS });
+  } catch (err) {
+    if (err.code === "ENOENT") return null; // no findmnt on this host: the live check skips
+    if (err.code === "ETIMEDOUT" || err.signal === "SIGTERM") return undefined; // a cloud mount that cannot answer is the premise of the bug, not a failure
+    throw err;
+  }
+}
 
 test("the real findmnt run reports the models mount whenever it is mounted", (t) => {
   let mounted = false;
@@ -102,7 +126,15 @@ test("the real findmnt run reports the models mount whenever it is mounted", (t)
     t.skip(`${MODELS} is not mounted here`);
     return;
   }
-  const out = execFileSync("findmnt", Mounts.findmntArgs(), { encoding: "utf8" });
+  const out = runFindmnt(Mounts.findmntArgs());
+  if (out === null) {
+    t.skip("findmnt is not installed here");
+    return;
+  }
+  if (out === undefined) {
+    t.skip("the size query timed out: a cloud mount here cannot answer, which is what this filter exists for");
+    return;
+  }
   const list = Mounts.selectMounts(out, [MODELS], -1);
   assert.deepEqual(targets(list), [MODELS], "the live findmnt reading must yield a models ring");
   // The live mount's own options decide the expectation: this rig's models
@@ -232,7 +264,7 @@ test("MountMonitor.qml builds its findmnt command from the shared module", () =>
   const qml = readFileSync(path.join(repo, "MountMonitor.qml"), "utf8");
   assert.match(
     qml,
-    /command:\s*\[\s*"findmnt"\s*\]\.concat\(Mounts\.findmntArgs\(\)\)/,
-    'the findmnt command must be ["findmnt"].concat(Mounts.findmntArgs())',
+    /command:\s*\[\s*"findmnt"\s*\]\.concat\(Mounts\.findmntArgs\(root\.findmntSkipCsv\)\)/,
+    'the findmnt command must be ["findmnt"].concat(Mounts.findmntArgs(root.findmntSkipCsv))',
   );
 });

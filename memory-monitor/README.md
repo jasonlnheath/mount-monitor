@@ -452,7 +452,13 @@ and the disk amber run — and a shell restart re-baselines all of it. Round
 grep and the wtmp boundary read once per session) ride this same cycle, and
 the sustained-pressure code reads the same PSI sample — but the crash latch
 and the once-per-occurrence seen ledger are the two decision states a restart
-does not re-baseline: they persist in `crash-codes.json`.
+does not re-baseline: they persist in `crash-codes.json`. The drive reading
+never asks a cloud or network mount for its size either: FUSE and network
+filesystem types are excluded inside `findmnt`'s own type filter — widened
+each cycle by a mount-table type read that asks no filesystem anything and
+rides this same sample cycle — so a wedged cloud mount can never stall the
+gauge. No drive row is lost to it: a cloud mount has no device behind it and
+never drew one.
 
 ## Stress calibration (round 10)
 
@@ -579,7 +585,8 @@ code copy (round 9's system codes included: the real 2026-11-10 NVRM wedge
 lines as a fixture, synthetic IO pressure files, and fake process and unit
 state for BAR and LAYER), the RingKit ↔ `mounts.js bandFor` conformance check,
 the
-hostile-label regression, the multi-instance one-alert/one-log-row/one-arm
+hostile-label regression, the cloud-mounts regression, the multi-instance
+one-alert/one-log-row/one-arm
 check, the install-layout check, an `install.sh` syntax check, a `SKILL.md`
 check, and `qmllint` on the QML. `tests/round8.test.mjs` pins the captain's
 third-test-drive rulings (the 2-second watch lane, 15/28 PSI, the 70%/86% swap
@@ -604,7 +611,12 @@ rig's own wedge lines and wtmp shapes. `tests/codes-once.test.mjs` pins
 round 13: the once-per-occurrence ledger - the occurrence identity rule per
 family, the send-and-clear once guard, the C2192 right-click repro, the
 survival of a clear across a simulated restart, and the new-evidence
-re-raise rule. There is no CI in
+re-raise rule. `tests/cloud-mounts.test.mjs` pins the gauge's cloud filter:
+the negated type list, the local and pseudo types that may never be excluded,
+the cloud types this machine's own mount-table read adds, the trust boundary
+around a type name, and - live, where `findmnt` is present - that every local
+row and the root drive reading are identical to the unfiltered read, exact
+sizes included. There is no CI in
 this repository: `bash tests/run.sh` and `bash memory-monitor/tests/run.sh` are
 the gates.
 

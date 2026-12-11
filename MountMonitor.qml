@@ -120,6 +120,14 @@ BarWidget {
   // The payload last written, so an unchanged scan does not rewrite the file.
   property string lastStateWrite: ""
   property bool stateWritten: false
+  // The mount-table types this machine was last seen mounting, and the cloud /
+  // network types the size read is therefore never asked about. Both are
+  // readings, not settings: `fstypesText` is the raw FSTYPE-only output, and
+  // `findmntSkipCsv` is mounts.js's canonical exclusion list, the one string
+  // the findmnt argv is built from and the only thing that may re-decide it.
+  property string fstypesText: ""
+  property string findmntSkipCsv: ""
+  property bool fstypesFailureLogged: false
   readonly property bool onboardingEnabled:
     Mounts.normalizeBool(root.setting("onboarding", true), true)
   readonly property string onboardingStatePath: Mounts.statePath(Quickshell.env("HOME"))
@@ -142,13 +150,35 @@ BarWidget {
     root.broadcast("refreshSelf")
   }
 
+  // What the next findmnt is allowed to ask about. Re-derived while the size
+  // read is idle, before it starts, so the argv a running findmnt is running
+  // with is never rewritten under it. The list changes only when this
+  // machine's own mount table changes; a sweep that changed nothing changes
+  // nothing.
+  function applyMountSkipList(): void {
+    if (dfProc.running) return
+    var next = Mounts.findmntSkipList(root.fstypesText)
+    if (next === root.findmntSkipCsv) return
+    root.findmntSkipCsv = next
+    console.info("mount-monitor:", Mounts.skipListLogText(next))
+  }
+
   function refreshSelf(): void {
+    root.applyMountSkipList()
     if (!dfProc.running) dfProc.running = true
     // The state file is read once at startup and then on every change to it - a
     // decline the onboarding skill wrote lands through onFileChanged. Re-reading
     // it each cycle would race this widget's own write and re-offer what it has
     // already offered.
     if (root.onboardingEnabled && !scanProc.running) scanProc.running = true
+    // The mount-table type read rides the same sweep as the size read, and its
+    // answer is what the next sweep's findmnt argv is built from. It is not
+    // chained in front of findmnt: it asks no filesystem anything, so it costs
+    // the sweep nothing, and a wedged type read must not be able to hold the
+    // drive reading shut. The first sweep after a shell start therefore
+    // carries only the named defaults, which already cover every network
+    // filesystem and the common FUSE helpers.
+    if (!fstypesProc.running) fstypesProc.running = true
   }
 
   // --- VRAM headroom telltale -----------------------------------------------
@@ -601,7 +631,7 @@ BarWidget {
 
   Process {
     id: dfProc
-    command: ["findmnt"].concat(Mounts.findmntArgs())
+    command: ["findmnt"].concat(Mounts.findmntArgs(root.findmntSkipCsv))
     stdout: StdioCollector {
       onStreamFinished: root.parseDf(this.text)
     }
@@ -610,6 +640,34 @@ BarWidget {
     }
     onExited: function(exitCode, exitStatus) {
       if (exitCode !== 0) console.warn("mount-monitor: findmnt exited with code " + exitCode + ", keeping the last reading")
+    }
+  }
+
+  // The mount table's type column, read on its own. No size column is asked
+  // for, so findmnt walks the table and asks no filesystem anything - which is
+  // the whole point: it decides what the size read above may not be asked
+  // about, and it cannot be the read that hangs. A read that fails teaches the
+  // sweep nothing: the list keeps what it had or falls back to the named
+  // defaults in mounts.js, and never to asking everything.
+  Process {
+    id: fstypesProc
+    command: ["findmnt"].concat(Mounts.mountTypesArgs())
+    stdout: StdioCollector {
+      onStreamFinished: root.fstypesText = this.text
+    }
+    stderr: StdioCollector {
+      onStreamFinished: if (this.text.trim() !== "") console.warn("mount-monitor: findmnt -o FSTYPE:", this.text.trim())
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode === 0) return
+      // A mount table this widget could not read is no reason to go back to
+      // asking every mount: mounts.js keeps the named cloud and network
+      // exclusions and learns nothing new from this machine. Said once per
+      // shell session, so a machine with no findmnt at all does not log a line
+      // every sweep.
+      if (root.fstypesFailureLogged) return
+      root.fstypesFailureLogged = true
+      console.warn("mount-monitor: the mount table's type column could not be read (exit " + exitCode + "), keeping the known cloud exclusions")
     }
   }
 
