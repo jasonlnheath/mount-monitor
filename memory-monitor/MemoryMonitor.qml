@@ -276,6 +276,14 @@ BarWidget {
   property var swapSamples: ([])
   property string zramText: ""
   property string findmntText: ""
+  // The mount-table types this machine was last seen mounting, and the cloud /
+  // network types the size read is therefore never asked about. Both are
+  // readings, not settings: `fstypesText` is the raw FSTYPE-only output, and
+  // `findmntSkipCsv` is memory.js's canonical exclusion list, the one string the
+  // findmnt argv is built from and the only thing that may re-decide it.
+  property string fstypesText: ""
+  property string findmntSkipCsv: ""
+  property bool fstypesFailureLogged: false
   property string gpuText: ""
   property string appsText: ""
   property var cycleFailures: ({})
@@ -360,7 +368,18 @@ BarWidget {
   property bool calibWasQuiet: false
   property bool calibOrphanChecked: false
 
-  readonly property var readNames: ["meminfo", "psi", "swaps", "zram", "findmnt", "gpu", "apps", "bar", "kernel", "wedge", "units", "iopsi", "crashboot", "crashprev", "crashlast"]
+  readonly property var readNames: ["meminfo", "psi", "swaps", "zram", "findmnt", "fstypes", "gpu", "apps", "bar", "kernel", "wedge", "units", "iopsi", "crashboot", "crashprev", "crashlast"]
+
+  // What the next findmnt is allowed to ask about. Re-derived while the size read
+  // is idle, before it starts, so the argv a running findmnt is running with is
+  // never rewritten under it. The list changes only when this machine's own mount
+  // table changes; a poll that changed nothing changes nothing.
+  function applyMountSkipList(): void {
+    var next = Memory.findmntSkipList(root.fstypesText);
+    if (next === root.findmntSkipCsv) return;
+    root.findmntSkipCsv = next;
+    console.info("memory-monitor:", Memory.skipListLogText(next))
+  }
 
   function startSample(): void {
     if (cycleRunning) return;
@@ -368,11 +387,20 @@ BarWidget {
     cycleDone = ({});
     cycleFailures = ({});
     readWatchdog.restart();
+    root.applyMountSkipList();
     ramProc.running = true;
     psiProc.running = true;
     swapsProc.running = true;
     zramProc.running = true;
     dfProc.running = true;
+    // The mount-table type read rides the same sample as the size read, and its
+    // answer is what the next cycle's findmnt argv is built from. It is not
+    // chained in front of findmnt: it asks no filesystem anything, so it costs
+    // the cycle nothing, and a wedged type read must not be able to hold the
+    // drive reading shut. The first sample after a shell start therefore carries
+    // only the named defaults, which already cover every network filesystem and
+    // the common FUSE helpers.
+    fstypesProc.running = true;
     gpuProc.running = true;
     barProc.running = true;
     kernelProc.running = true;
@@ -415,6 +443,7 @@ BarWidget {
     if (swapsProc.running) swapsProc.running = false;
     if (zramProc.running) zramProc.running = false;
     if (dfProc.running) dfProc.running = false;
+    if (fstypesProc.running) fstypesProc.running = false;
     if (gpuProc.running) gpuProc.running = false;
     if (appsProc.running) appsProc.running = false;
     if (barProc.running) barProc.running = false;
@@ -1897,7 +1926,7 @@ BarWidget {
 
   Process {
     id: dfProc
-    command: ["findmnt"].concat(Memory.findmntArgs())
+    command: ["findmnt"].concat(Memory.findmntArgs(root.findmntSkipCsv))
     stdout: StdioCollector {
       onStreamFinished: {
         root.findmntText = this.text;
@@ -1909,6 +1938,38 @@ BarWidget {
     }
     onExited: function(exitCode, exitStatus) {
       if (exitCode !== 0) root.markFailed("findmnt", "exit " + exitCode);
+    }
+  }
+
+  // The mount table's type column, read on its own. No size column is asked for,
+  // so findmnt walks the table and asks no filesystem anything - which is the
+  // whole point: it decides what the size read above may not be asked about, and
+  // it cannot be the read that hangs. A read that prints nothing - a missing
+  // findmnt, a mount table this file could not walk - leaves the previous list in
+  // place, so the gauge degrades to the named defaults in memory.js and never to
+  // "ask everything".
+  Process {
+    id: fstypesProc
+    command: ["findmnt"].concat(Memory.mountTypesArgs())
+    stdout: StdioCollector {
+      onStreamFinished: {
+        root.fstypesText = this.text;
+        root.markDone("fstypes");
+      }
+    }
+    stderr: StdioCollector {
+      onStreamFinished: if (this.text.trim() !== "") console.warn("memory-monitor: findmnt -o FSTYPE:", this.text.trim())
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode === 0) return;
+      // A mount table this file could not read is no reason to go back to asking
+      // every mount: memory.js keeps the named cloud and network exclusions and
+      // learns nothing new from this machine. Said once per shell session, so a
+      // machine with no findmnt at all does not log a line every poll.
+      root.markFailed("fstypes", Memory.degradationText("mount-types-unreadable"));
+      if (root.fstypesFailureLogged) return;
+      root.fstypesFailureLogged = true;
+      console.warn("memory-monitor:", Memory.degradationText("mount-types-unreadable"), "exit", exitCode)
     }
   }
 

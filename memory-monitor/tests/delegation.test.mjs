@@ -19,7 +19,8 @@ test("the widget builds its read commands through Memory.*, and none of them car
     "Memory.psiArgs()",
     "Memory.swapsArgs()",
     "Memory.zramctlArgs()",
-    "Memory.findmntArgs()",
+    "Memory.findmntArgs(",
+    "Memory.mountTypesArgs()",
     "Memory.nvidiaGpuArgs()",
     "Memory.nvidiaAppsArgs()",
     "Memory.oomctlArgs()",
@@ -30,14 +31,18 @@ test("the widget builds its read commands through Memory.*, and none of them car
   // The argvs themselves: fixed programs from a closed list, no user-supplied
   // path, no shell metacharacter anywhere.
   const PROGRAMS = ["cat", "findmnt", "nvidia-smi", "zramctl", "systemctl", "oomctl"];
-  // findmntArgs is the one flags-only helper, the pattern Mount Monitor ships:
-  // the widget names the program, memory.js owns every flag.
+  // findmntArgs and mountTypesArgs are the flags-only helpers, the pattern Mount
+  // Monitor ships: the widget names the program, memory.js owns every flag -
+  // including the negated type list that keeps the gauge from asking a cloud or
+  // network mount for its size.
   const commands = [
     Memory.meminfoArgs(),
     Memory.psiArgs(),
     Memory.swapsArgs(),
     Memory.zramctlArgs(),
     ["findmnt"].concat(Memory.findmntArgs()),
+    ["findmnt"].concat(Memory.findmntArgs("fuse.nextcloud")),
+    ["findmnt"].concat(Memory.mountTypesArgs()),
     Memory.nvidiaGpuArgs(),
     Memory.nvidiaAppsArgs(),
     Memory.oomctlArgs(),
@@ -59,9 +64,16 @@ test("the widget builds its read commands through Memory.*, and none of them car
   assert.equal(started.includes("Memory.oomctlArgs()"), true);
   // findmnt is the one command a mount list could have leaked into. It did not:
   // the watch list is applied to the rows in JS, so a configured path never
-  // reaches an argv at all.
-  assert.equal(Memory.findmntArgs().some(part => part.includes("/home") || part.includes("/mnt")), false);
-  assert.equal(QML.includes("findmntArgs") && QML.includes("Memory.hdCandidates"), true);
+  // reaches an argv at all - and the new type list names filesystem types and no
+  // mountpoint either.
+  for (const argv of [Memory.findmntArgs(), Memory.findmntArgs("fuse.sftp"), Memory.mountTypesArgs()]) {
+    assert.equal(argv.some(part => part.includes("/home") || part.includes("/mnt")), false,
+      `no configured mount path in ${JSON.stringify(argv)}`);
+  }
+  assert.equal(QML.includes("Memory.findmntArgs(root.findmntSkipCsv)") && QML.includes("Memory.hdCandidates"), true,
+    "the widget hands the size read the list its own mount-type read produced");
+  assert.equal((QML.match(/command:[^\n]*findmnt[^\n]*/g) || []).length, 2,
+    "two findmnt commands: the size read and the mount-type read, and no third");
 });
 
 test("the widget builds every notification through Memory.notifyArgs and never writes a notify-send argv of its own", () => {

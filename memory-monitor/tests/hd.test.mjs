@@ -9,18 +9,30 @@ const SUBS = fixture("findmnt-subvolumes.txt");
 const RIG = fixture("findmnt-rig.txt");
 
 test("the findmnt argv is fixed and carries no configured mount path", () => {
-  same(Memory.findmntArgs(), [
+  same(Memory.findmntArgs().slice(0, 5), [
     "-rn",
     "-b",
     "--raw",
     "-o",
     "SOURCE,TARGET,FSTYPE,USED,AVAIL,USE%,OPTIONS,PARTUUID,UUID,LABEL,PARTLABEL",
   ]);
-  // A user-set path like `/mnt/my stick` must never become an argument: the
-  // watch list filters rows in JS.
-  const argv = Memory.findmntArgs().join(" ");
-  assert.equal(argv.includes("/mnt"), false);
-  assert.equal(argv.includes("stick"), false);
+  // The one addition is findmnt's own negated type list, and it names filesystem
+  // types, never mounts. A user-set path like `/mnt/my stick` must never become
+  // an argument: the watch list filters rows in JS.
+  const argv = Memory.findmntArgs();
+  same(argv[5], "-t");
+  const list = argv[6].split(",");
+  assert.ok(list.length > 1, "the exclusion names more than one type");
+  for (const entry of list) {
+    assert.equal(entry.startsWith("no"), true, `negated: ${entry}`);
+    assert.match(entry.slice(2), /^[A-Za-z0-9][A-Za-z0-9._+-]*$/, `a plain filesystem type name: ${entry}`);
+  }
+  const joined = argv.join(" ");
+  assert.equal(joined.includes("/mnt"), false);
+  assert.equal(joined.includes("stick"), false);
+  assert.equal(joined.includes("/home"), false);
+  assert.equal(argv.some(part => part.includes("/")), false,
+    "not one path in the argv: the filter is a type filter, not a mount filter");
 });
 
 test("--raw keeps an empty identity column in its own position", () => {
