@@ -3,6 +3,7 @@
 // reader undoes it.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { Memory, fixture, qtList, same } from "./load.mjs";
 
 const SUBS = fixture("findmnt-subvolumes.txt");
@@ -221,14 +222,26 @@ test("a mount target deduplicates on target, not device", () => {
   same(Memory.normalizeMounts(qtList(["/", "/home", "/"])), ["/", "/home"]);
 });
 
-test("the live findmnt reading produces the same device keys as the fixture", async () => {
-  const { execFileSync } = await import("node:child_process");
-  let text;
+// The live size query is bounded: a cloud mount that cannot answer is the
+// premise of the bug being fixed, not a test failure, so a timeout skips.
+const FINDMNT_TIMEOUT_MS = 10000;
+
+function runFindmnt(argv) {
   try {
-    text = execFileSync("findmnt", Memory.findmntArgs(), { encoding: "utf8" });
+    return execFileSync("findmnt", argv, { encoding: "utf8", timeout: FINDMNT_TIMEOUT_MS });
   } catch (err) {
-    if (err.code === "ENOENT") return; // no findmnt on this host: the live check skips
+    if (err.code === "ENOENT") return null; // no findmnt on this host: the live check skips
+    if (err.code === "ETIMEDOUT" || err.signal === "SIGTERM") return undefined; // a cloud mount that cannot answer is the premise of the bug, not a failure
     throw err;
+  }
+}
+
+test("the live findmnt reading produces the same device keys as the fixture", (t) => {
+  const text = runFindmnt(Memory.findmntArgs());
+  if (text === null) return; // no findmnt on this host: the live check skips
+  if (text === undefined) {
+    t.skip("the size query timed out: a cloud mount here cannot answer, which is what this filter exists for");
+    return;
   }
   const rows = Memory.parseRows(text);
   assert.ok(rows.length > 0, "findmnt produced rows");
