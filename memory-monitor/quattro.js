@@ -1814,9 +1814,15 @@ function parseRootSource(text) {
   const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
   let sawRow = false;
   let namedDevice = false;
-  for (const line of lines) {
-    const shown = line.trim();
-    if (shown.length === 0) continue;
+  for (const raw of lines) {
+    // Only the line terminator comes off, and a line is skipped only when it is
+    // BLANK after trimming - the blank-line test, never the key. findmnt's default
+    // mode escapes only bytes outside printable ASCII, so a space at either end of
+    // a volume's name is printed raw and belongs to that name: trimming the line
+    // here would hand this key to whichever OTHER volume on the machine is named
+    // the same without the space, and the root would be measured on its disk.
+    const shown = String(raw).replace(/\r$/, "");
+    if (shown.trim().length === 0) continue;
     sawRow = true;
     const parsed = blockDeviceNameOf(shown);
     if (parsed !== null && parsed.namedDevice === true) namedDevice = true;
@@ -2022,7 +2028,7 @@ function diskBusyPercent(prev, current) {
 // nothing to say. `sample` is what the next poll measures against, and it is
 // always offered, even when the percent could not be read from it.
 function rootDriveSample(sourceText, sourceOk, treeText, treeOk, statsText, statsOk,
-                         prevState, nowMs) {
+                         prevState, nowMs, readMs) {
   const out = { resolved: false, device: null, type: null, source: null,
     busyPct: null, reason: null, sample: null };
   const source = sourceOk === true ? parseRootSource(sourceText) : null;
@@ -2056,7 +2062,15 @@ function rootDriveSample(sourceText, sourceOk, treeText, treeOk, statsText, stat
     out.reason = stats.readable ? "device-not-in-diskstats" : "diskstats-unreadable";
     return out;
   }
-  out.sample = { device: device, atMs: asNumber(nowMs), ioTicksMs: dev.ioTicksMs };
+  // The sample is stamped at the moment the diskstats were READ, not at the
+  // moment the cycle committed. Every reader of a cycle starts together and the
+  // cycle commits when its SLOWEST one answers, so a commit-to-commit gap is that
+  // reader's story and not the drive's: stretch it with a wedged findmnt size read
+  // and the tick delta divided by it reads a 30% busy drive as 100 (a false red),
+  // shrink it and a drive that really was pegged reads as idle. When the caller
+  // names no read time, the sample time is the read time.
+  const readAt = readMs === undefined || readMs === null ? asNumber(nowMs) : asNumber(readMs);
+  out.sample = { device: device, atMs: readAt, ioTicksMs: dev.ioTicksMs };
   const prev = prevState && typeof prevState === "object" ? prevState : null;
   const prevSample = prev === null || prev.sample === undefined ? null : prev.sample;
   const pct = diskBusyPercent(prevSample, out.sample);

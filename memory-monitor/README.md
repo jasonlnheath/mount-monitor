@@ -318,9 +318,12 @@ calibrated curves, codes watch discrete faults):
   name keeps its whitespace exactly — a name-namespace source is the key into
   `lsblk`'s `NAME` column, whose quoted pairs values print the same `\xHH`
   escapes and are undone by the same decoder, so a non-ASCII volume name is the
-  same string on both sides of the lookup. A run of spaces or a space at either
-  end belongs to the volume's own name, never collapsed or trimmed into a
-  similar volume's. A name that holds a control character inside it is left
+  same string on both sides of the lookup. Only the line terminator comes off the
+  `findmnt` line — a line is skipped only when it is blank — so a run of spaces or
+  a space at either end belongs to the volume's own name, never collapsed or
+  trimmed into a similar volume's: a root on a volume named `vol ` is measured and
+  named on the disk under `vol `, not on the disk of that machine's other volume
+  named `vol`. A name that holds a control character inside it is left
   exactly as it is and refused outright, because a tab softened into a space
   would land on a volume genuinely named with a space in that place: such a root
   says its device could not be resolved. Control characters that are only
@@ -333,7 +336,11 @@ calibrated curves, codes watch discrete faults):
   resolved. A kernel that exports a remote or mirrored volume as a block device
   does not say so in `TYPE`, and the name is what says it. That drive's
   own busy time (`/proc/diskstats` field 13, `io_ticks`, milliseconds with a
-  request in flight) becomes a percent of the wall time between two samples. The
+  request in flight) becomes a percent of the wall time between the two moments
+  those readings were **taken**, never between two cycle commits: a cycle commits
+  when its slowest reader answers, and dividing the tick delta by that gap reads a
+  drive busy 2400 ms of an 8 second read window as 100 percent busy, which is a
+  false red, or hides a drive that really was pegged. The
   band is the **milder** of the two halves, each judged against its own bars:
   the drive at or over 60 percent busy together with the kernel's IO stall score
   (`some avg60` from `/proc/pressure/io`) at or over 10 lights amber on two
@@ -672,7 +679,13 @@ pairs output and resolving through them to its own disk, a
 volume whose name holds a run of two spaces resolving to its own disk and never
 the similar single-spaced volume's, in either row order, and a volume name
 holding a tab or a NUL refused outright rather than aliased onto that
-space-named twin (degraded to `device-unresolved`, in either row order), the
+space-named twin (degraded to `device-unresolved`, in either row order), a
+volume whose name ENDS in a space resolving to its own disk and not to that
+machine's space-less twin on another disk, in either row order, and the busy
+window measured between the two diskstats READS rather than between two cycle
+commits (a slow cycle followed by a prompt one reads 30 percent and not 100, a
+prompt cycle followed by a slow commit does not hide a drive pegged at 90, and a
+delta bigger than its read window stays the unusable caution row it was), the
 both-halves corroboration matrix (pressure alone
 raises nothing, a pegged drive alone raises nothing, the milder half sets the
 band), what an unknown half degrades to, and the hover, diagnosis and note copy

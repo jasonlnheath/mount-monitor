@@ -34,7 +34,12 @@
 // name its /dev/md/<name> path prints, which must land on the array and never on a
 // member disk), the net tree (rbd, drbd, AoE and an nbd a ceph client named after
 // its monitor) and the mapper-spaced tree (a dm volume named with a space in it,
-// which only pairs output can carry).
+// which only pairs output can carry) and the mapper-trailing pair (a volume whose
+// name ENDS in a space, which findmnt's default mode prints raw, beside a
+// space-less twin of the same name on another disk - a trimmed key is the twin's
+// key). A busy window is measured between two diskstats READS, and a test that
+// wants a slow cycle says so with `extra.lagMs`, the reader that delays the commit
+// while the ticks were already read.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -82,6 +87,11 @@ function widget(opts) {
   const stats = o.stats === undefined ? RIG_STATS : o.stats;
   const self = {
     at: o.at0 === undefined ? T0 : o.at0,
+    // When the DISKSTATS READING was taken, which is where the busy window starts
+    // and ends. The cycle commits only once its slowest reader answers, so `at`
+    // (the commit) and `readAt` (the read) are the same instant exactly as long
+    // as no reader is slow; `extra.lagMs` is a reader that is.
+    readAt: o.at0 === undefined ? T0 : o.at0,
     ioTicks: o.ioTicks === undefined ? RIG_IO_TICKS : o.ioTicks,
     device: o.device === undefined ? "nvme2n1" : o.device,
     statsOk: o.statsOk === undefined ? true : o.statsOk,
@@ -93,10 +103,12 @@ function widget(opts) {
     poll: function (busyMs, stepMs, psi, extra) {
       const x = extra || {};
       if (x.statsOk !== undefined) self.statsOk = x.statsOk;
-      self.at += stepMs === undefined ? POLL_MS : stepMs;
+      self.readAt += stepMs === undefined ? POLL_MS : stepMs;
+      self.at = self.readAt + (x.lagMs === undefined ? 0 : x.lagMs);
       self.ioTicks += busyMs;
       self.drive = Quattro.rootDriveSample(source, sourceOk, tree, treeOk,
-        statsWithBusy(stats, self.ioTicks, self.device), self.statsOk, self.prev, self.at);
+        statsWithBusy(stats, self.ioTicks, self.device), self.statsOk, self.prev, self.at,
+        self.readAt);
       const out = Quattro.diskSysCode(psi === null || psi === undefined
         ? { someAvg60: null } : { someAvg60: psi }, psi !== null && psi !== undefined
         ? true : false, self.drive, self.prev, self.at);
@@ -107,10 +119,12 @@ function widget(opts) {
     sample: function (busyMs, stepMs, extra) {
       const x = extra || {};
       if (x.statsOk !== undefined) self.statsOk = x.statsOk;
-      self.at += stepMs === undefined ? POLL_MS : stepMs;
+      self.readAt += stepMs === undefined ? POLL_MS : stepMs;
+      self.at = self.readAt + (x.lagMs === undefined ? 0 : x.lagMs);
       self.ioTicks += busyMs;
       self.drive = Quattro.rootDriveSample(source, sourceOk, tree, treeOk,
-        statsWithBusy(stats, self.ioTicks, self.device), self.statsOk, self.prev, self.at);
+        statsWithBusy(stats, self.ioTicks, self.device), self.statsOk, self.prev, self.at,
+        self.readAt);
       self.prev = self.drive.sample === null ? self.prev : { sample: self.drive.sample };
       return self.drive;
     },
@@ -178,8 +192,10 @@ test("MemoryMonitor.qml runs the drive reads through those argvs and the same cy
   }
   // diskstats is a per-cycle sample (the busy percent is a delta between two of
   // the bar's own polls); the two reads that name the drive answer once a
-  // session and are retried until they answer, the crash lane's pattern.
-  assert.match(QML, /\n\s*diskstatsProc\.running = true;\n\s*crashbootProc\.running = true;/);
+  // session and are retried until they answer, the crash lane's pattern. The
+  // sample is stamped at the START of the read, which is the fifth look's fix:
+  // the stamp is pinned in the same breath as the read it belongs to.
+  assert.match(QML, /\n\s*root\.diskstatsAtMs = new Date\(\)\.getTime\(\);\n\s*diskstatsProc\.running = true;\n\s*crashbootProc\.running = true;/);
   assert.match(QML, /if \(root\.driveSourceDone\) root\.markDone\("drivesrc"\); else driveSourceProc\.running = true;/);
   assert.match(QML, /if \(root\.blockTreeDone\) root\.markDone\("blocktree"\); else blockTreeProc\.running = true;/);
   assert.match(QML, /root\.driveSourceDone = exitCode === 0;/);
@@ -188,9 +204,12 @@ test("MemoryMonitor.qml runs the drive reads through those argvs and the same cy
   for (const proc of ["diskstatsProc", "driveSourceProc", "blockTreeProc"]) {
     assert.match(QML, new RegExp(`if \\(${proc}\\.running\\) ${proc}\\.running = false;`));
   }
-  // The io_ticks sample and the amber run ride one session state on one clock,
-  // and sysCodesQuiet carries both forward untouched.
-  assert.match(QML, /var drive = Quattro\.rootDriveSample\([\s\S]{0,200}?sysDiskPrev, driveNow\);/);
+  // The io_ticks sample and the amber run ride one session state, and
+  // sysCodesQuiet carries both forward untouched. The sample window is the gap
+  // between the two READS (root.diskstatsAtMs); driveNow stays the clock the run
+  // start and the occurrence identity are stamped on.
+  assert.match(QML, /var drive = Quattro\.rootDriveSample\([\s\S]{0,200}?sysDiskPrev, driveNow, root\.diskstatsAtMs\);/);
+  assert.match(QML, /property real diskstatsAtMs: 0\b/);
   assert.match(QML, /var disk = Quattro\.diskSysCode\(ioPsi, ioPsiOk, drive, sysDiskPrev, driveNow\);/);
   assert.match(QML, /sysDiskPrev = merged\.diskNext;/);
   // No device name is ever put into a command string.
@@ -671,6 +690,90 @@ test("a control character in a volume name is refused, not softened into a space
       assert.equal(out.entry.alert.detail.reason, "device-unresolved");
     }
   }
+});
+
+test("a volume name's trailing space is part of its key and is not trimmed into a twin's", () => {
+  // Fifth independent look, defect 2. parseRootSource trimmed the whole line
+  // before asking anything about it, and findmnt's DEFAULT mode prints a real
+  // space raw (it escapes only bytes outside printable ASCII), so a volume named
+  // "vol " lost the space that makes it a DIFFERENT volume from a machine's other
+  // volume named "vol", and the root was measured and named on the disk under the
+  // other one. Only the line terminator may come off, and a line is skipped only
+  // when it is blank after trimming - the blank-line test, never the key.
+  const source = fixture("root-source-mapper-trailing.txt");
+  same(Quattro.parseRootSource(source), { name: "vol ", shown: "/dev/mapper/vol", via: "name" },
+    "the lookup key keeps the space at its end, and the record beside it is display text");
+  const trees = [fixture("lsblk-tree-mapper-trailing.txt"),
+    fixture("lsblk-tree-mapper-trailing-rev.txt")];
+  for (const text of trees) {
+    const tree = Quattro.parseBlockTree(text);
+    same(Quattro.rootDriveOf("vol ", tree, "name"),
+      { device: "sda", name: "sda", type: "disk", hops: 2 },
+      "the trailing-space volume resolves to the disk under it, in either row order");
+    same(Quattro.rootDriveOf("vol", tree, "name"),
+      { device: "sdb", name: "sdb", type: "disk", hops: 2 },
+      "the space-less twin keeps its own disk, in either row order");
+    // End to end: the drive measured, named and reported is sda, the disk under the
+    // root's own volume, and pegging the twin it could have aliased to (sdb) would
+    // have been the wrong drive's busy time read as this root's drive half.
+    const w = widget({ source, tree: text, stats: RIG_STATS, device: "sda" });
+    w.sample(0, 0);
+    const out = w.poll(1800, POLL_MS, 31.4);
+    assert.equal(w.drive.device, "sda", "the drive measured is the disk the root is on");
+    assert.equal(out.entry.issue,
+      "Root drive sda stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
+    assert.equal(out.entry.alert.detail.source, "/dev/mapper/vol");
+  }
+});
+
+test("the busy window is the gap between two diskstats READS, not between two commits", () => {
+  // Fifth independent look, defect 1 (important). Every reader starts together in
+  // startSample and the cycle commits when its SLOWEST one answers, so a
+  // commit-to-commit gap is that slow reader's story and not the drive's: a wedged
+  // findmnt size read or a slow journalctl in the same cycle stretches the gap
+  // while the io_ticks were read at the cycle's start. Dividing the tick delta by
+  // the commit gap read a drive busy 2400 ms out of an 8 s read window as 100%
+  // busy - a severe C3998 under a red IO pressure score, which is the false red
+  // the captain is getting rid of - and the other order hid a drive that really
+  // was pegged. The sample is therefore stamped when the reading is taken, and the
+  // ratio guard applies to the READ window.
+  const RED_PSI = 31.4;
+  // A slow cycle first: its ticks were read at T0 and its commit landed 6 s later
+  // (under the 8 s readWatchdog, so the cycle does commit), and the next cycle is
+  // prompt. The drive was busy 2400 ms of the 8000 ms between the two reads.
+  const slowThenFast = widget();
+  const base = slowThenFast.poll(0, 0, RED_PSI, { lagMs: 6000 });
+  assert.equal(base.entry, null, "the first read of a drive is a baseline, not a code");
+  const late = slowThenFast.poll(2400, 8000, RED_PSI, { lagMs: 0 });
+  assert.equal(slowThenFast.drive.busyPct, 30,
+    "2400 ms of busy over the 8000 ms between the two reads is 30%, not 100%");
+  assert.equal(slowThenFast.drive.sample.atMs, slowThenFast.readAt,
+    "the sample carries the time the diskstats were read, not the time the cycle committed");
+  assert.equal(late.entry, null,
+    "a drive busy 30% of the window is nowhere near the drive bar, and no red code exists for it");
+  // The other direction: a prompt cycle followed by a slow commit. The drive really
+  // was pegged for 900 ms of a 1000 ms read window, and a commit 8 s later must
+  // not read that as 10% and hide it.
+  const fastThenSlow = widget();
+  fastThenSlow.poll(0, 0, RED_PSI);
+  const hidden = fastThenSlow.poll(900, 1000, RED_PSI, { lagMs: 8000 });
+  assert.equal(fastThenSlow.drive.busyPct, 90, "900 ms of busy over 1000 ms read is 90%");
+  assert.equal(hidden.entry.issue,
+    "Root drive nvme2n1 stalls: 90.0% busy, IO pressure 31.4 over the red bar.",
+    "a drive pegged inside its own read window is not hidden by a slow commit");
+  // And the guard stays a guard: 2000 ms of busy over a 1000 ms read window is more
+  // busy than the window had time for, and reads as no usable measurement at all -
+  // even though the commit-to-commit gap of 9000 ms would have looked calm.
+  const impossible = widget();
+  impossible.poll(0, 0, RED_PSI);
+  const over = impossible.poll(2000, 1000, RED_PSI, { lagMs: 8000 });
+  assert.equal(impossible.drive.busyPct, null, "busy time cannot exceed the window it was read across");
+  assert.equal(impossible.drive.reason, "busy-unusable");
+  // An unusable measurement is the honest caution row, never a red one - which is
+  // what keeps a stretched or squeezed window from becoming a severe code at all.
+  assert.equal(over.entry.issue, "Root drive nvme2n1 busy unknown, the busy sample is unusable.");
+  assert.equal(over.entry.band, 1, "an unusable measurement is never a red band");
+  assert.equal(over.entry.alert.detail.reason, "busy-unusable");
 });
 
 test("a network or mirrored block device is not a physical root drive", () => {

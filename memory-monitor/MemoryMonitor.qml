@@ -316,6 +316,13 @@ BarWidget {
   property bool blockTreeDone: false
   property string diskstatsText: ""
   property bool diskstatsOk: false
+  // When the diskstats reading was TAKEN, which is what the busy window is
+  // measured between. The cycle commits only when its slowest reader answers, and
+  // a commit-to-commit gap is that reader's story, not the drive's: dividing the
+  // io_ticks delta by it reads a 30% busy drive as 100 under a wedged cloud read
+  // in the same cycle. The stamp belongs to the read, so quattro.js never sees a
+  // commit time as a measurement window.
+  property real diskstatsAtMs: 0
   // Session state the decoders need: the kernel cursor (epoch of the newest
   // fault line already seen), the layer climb memory and the disk amber run.
   // None of it persists: a shell restart re-baselines, so "since the last
@@ -422,6 +429,9 @@ BarWidget {
     wedgeProc.running = true;
     unitsProc.running = true;
     ioPsiProc.running = true;
+    // The io_ticks sample is stamped HERE, at the instant the reading starts, not
+    // at commit: the two ends of the busy window are two starts of this same read.
+    root.diskstatsAtMs = new Date().getTime();
     diskstatsProc.running = true;
     crashbootProc.running = true;
     // The previous boot and the wtmp boundary never change during a session,
@@ -528,9 +538,11 @@ BarWidget {
     // same session state the amber run does, so one poll measures against the
     // last one, and sysCodesQuiet carries both forward untouched.
     var driveNow = new Date().getTime();
+    // The measurement window is the gap between the two diskstats READS; driveNow
+    // stays the clock the run start and the occurrence identity are stamped on.
     var drive = Quattro.rootDriveSample(root.driveSourceText, root.driveSourceOk,
       root.blockTreeText, root.blockTreeOk, root.diskstatsText, root.diskstatsOk,
-      sysDiskPrev, driveNow);
+      sysDiskPrev, driveNow, root.diskstatsAtMs);
     var disk = Quattro.diskSysCode(ioPsi, ioPsiOk, drive, sysDiskPrev, driveNow);
     var merged = Quattro.sysCodesQuiet(bar, kernel, gpu, layer, disk, root.calibQuiet());
     sysKernelCursor = merged.cursor;

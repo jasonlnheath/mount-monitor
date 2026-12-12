@@ -1,0 +1,13 @@
+# Fixture note: a synthetic stand-in for `lsblk -P -o KNAME,NAME,TYPE,PKNAME` on
+# the same machine the trailing-space root source is from: the root's own volume
+# dm-0 is named "vol " - a space at the end of the value, inside the quotes -
+# and it sits on sda2. A DIFFERENT volume, dm-1, is named "vol" with no space
+# and sits on sdb2. The two names differ by exactly one space, so only a key
+# kept exact tells them apart; a lookup that trims answers the second volume.
+# Not a capture of this rig - this rig has no device-mapper root.
+KNAME="dm-0" NAME="vol " TYPE="crypt" PKNAME="sda2"
+KNAME="dm-1" NAME="vol" TYPE="crypt" PKNAME="sdb2"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sdb2" NAME="sdb2" TYPE="part" PKNAME="sdb"
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""
