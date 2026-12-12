@@ -177,8 +177,8 @@ test("the three root-drive reads are typed argvs, and none of them opens a mount
   // lsblk is asked in pairs output for the four fields the walk needs, the way
   // mount-monitor asks it: pairs quotes every value, so a volume name containing a
   // space stays one value instead of breaking one row into the wrong tokens, and an
-  // empty PKNAME stays an empty PKNAME. -n cannot be combined with -P, and pairs
-  // output has no header row.
+  // empty PKNAME stays an empty PKNAME. Pairs output carries no header row, so the
+  // argv needs no -n.
   const tree = Quattro.blockTreeArgs().join(" ");
   assert.ok(tree.indexOf(" -P ") > 0, "lsblk must be asked in pairs output");
   assert.ok(tree.indexOf(" -n ") < 0, "pairs output has no header row to suppress");
@@ -325,7 +325,7 @@ test("parseBlockTree reads the device table, and skips rows that are not devices
   for (const row of Quattro.parseBlockTree(fixture("lsblk-tree-lvm.txt"))) lvm[row.kname] = row;
   same(lvm["dm-0"], { kname: "dm-0", name: "vg--root", type: "lvm", pkname: "sda5" });
   // Hostile, short and malformed rows are dropped, not half-read.
-  const junk = Quattro.parseBlockTree(";rm -rf / junk disk sda\nshort\n  \ndisk-only disk\nok-row ok-row disk \n");
+  const junk = Quattro.parseBlockTree('KNAME="ok-row" NAME="ok-row" TYPE="disk"\n;rm -rf / junk disk sda\nshort\n  \ndisk-only disk\n');
   same(junk, [{ kname: "ok-row", name: "ok-row", type: "disk", pkname: null }]);
   assert.equal(Quattro.parseBlockTree("").length, 0);
   assert.equal(Quattro.parseBlockTree(null).length, 0);
@@ -337,11 +337,14 @@ test("parseBlockTree reads the device table, and skips rows that are not devices
     { kname: "dm-0", name: "dm-0", type: "lvm", pkname: "sda5" });
   same(Quattro.parseBlockTree('KNAME="dm-0" NAME="a" TYPE="lvm" PKNAME="sda5"; rm')[0],
     { kname: "dm-0", name: "a", type: "lvm", pkname: "sda5" });
-  // The tolerated flat shape is read only when its columns line up: a volume named
-  // with a space in it is five tokens where four belong, and reading it anyway is
-  // how a raw table turns the second word of a name into a TYPE of "disk".
-  assert.equal(Quattro.parseBlockTree("dm-9 my disk crypt sda2\n").length, 0);
-  assert.equal(Quattro.parseBlockTree("dm-9 my-disk crypt sda2 extra\n").length, 0);
+  // A row that is not pairs output is no row at all: pairs is the only shape the
+  // widget's own argv asks lsblk for, so a raw table - even one whose columns
+  // happen to line up - reads as no device table, and a spaced name can never be
+  // half-read into a fabricated TYPE or PKNAME.
+  assert.equal(Quattro.parseBlockTree("dm-9 my-disk crypt sda2\n").length, 0,
+    "a flat row whose columns line up is not a device row");
+  assert.equal(Quattro.parseBlockTree("dm-9 my disk crypt sda2\n").length, 0,
+    "a spaced name is never half-read into the wrong tokens");
   // Pairs output is what the live read produces, and a capture comment is not a row.
   const pairs = Quattro.parseBlockTree(fixture("lsblk-tree-name-shadow.txt"));
   assert.equal(pairs.length, 5, "the comments around a capture are not device rows");
@@ -402,31 +405,38 @@ test("rootDriveOf walks the parent chain to the whole drive, and stops at one", 
   assert.equal(Quattro.rootDriveOf("nvme2n1p2", [], "kname"), null);
   assert.equal(Quattro.rootDriveOf(null, tree("lsblk-tree-rig.txt"), "kname"), null);
   assert.equal(Quattro.rootDriveOf("nvme2n1p2", null, "kname"), null);
-  assert.equal(Quattro.rootDriveOf("dm-9", Quattro.parseBlockTree("dm-9 dm-9 lvm dm-9\n"), "kname"), null);
-  assert.equal(Quattro.rootDriveOf("dm-1", Quattro.parseBlockTree("dm-1 a lvm dm-2\ndm-2 b lvm dm-1\n"), "kname"), null);
-  let deep = "sdz sdz disk \n";
+  assert.equal(Quattro.rootDriveOf("dm-9",
+    Quattro.parseBlockTree('KNAME="dm-9" NAME="dm-9" TYPE="lvm" PKNAME="dm-9"\n'), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("dm-1",
+    Quattro.parseBlockTree('KNAME="dm-1" NAME="a" TYPE="lvm" PKNAME="dm-2"\nKNAME="dm-2" NAME="b" TYPE="lvm" PKNAME="dm-1"\n'), "kname"), null);
+  let deep = 'KNAME="sdz" NAME="sdz" TYPE="disk" PKNAME=""\n';
   let parent = "sdz";
   for (let i = 0; i < 12; i++) {
-    deep = `dm-${i} layer${i} lvm ${parent}\n` + deep;
+    deep = `KNAME="dm-${i}" NAME="layer${i}" TYPE="lvm" PKNAME="${parent}"\n` + deep;
     parent = `dm-${i}`;
   }
   assert.equal(Quattro.rootDriveOf("dm-11", Quattro.parseBlockTree(deep), "kname"), null,
     "a chain longer than the cap names no drive");
-  assert.equal(Quattro.rootDriveOf("dm-4", Quattro.parseBlockTree("dm-4 dm-4 lvm loop5\nloop5 loop5 disk \n"), "kname"), null,
+  assert.equal(Quattro.rootDriveOf("dm-4",
+    Quattro.parseBlockTree('KNAME="dm-4" NAME="dm-4" TYPE="lvm" PKNAME="loop5"\nKNAME="loop5" NAME="loop5" TYPE="disk"\n'), "kname"), null,
     "a drive-typed row that names a pseudo device ends the walk as unknown");
   // The NAME namespace is how a mapper or array source finds its row, and it never
   // becomes the name the code reports: that is always the kernel's own KNAME. A
   // human name (an md array's, an LVM volume's) can point at a row, and a name that
   // imitates a real disk in a row that is not one resolves to no drive.
-  same(Quattro.rootDriveOf("data--raid", Quattro.parseBlockTree("md127 data--raid raid1 \n"), "name"),
+  same(Quattro.rootDriveOf("data--raid",
+    Quattro.parseBlockTree('KNAME="md127" NAME="data--raid" TYPE="raid1"\n'), "name"),
     { device: "md127", name: "data--raid", type: "raid1", hops: 0 });
   // A human name that imitates a real disk in a row that is not one resolves to
   // no drive; the same name asked as a kernel name, on a row that IS the disk,
   // resolves to it.
-  assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n"), "name"), null);
-  assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n"), "kname"), null,
+  assert.equal(Quattro.rootDriveOf("nvme2n1",
+    Quattro.parseBlockTree('KNAME="loop0" NAME="nvme2n1" TYPE="loop"\n'), "name"), null);
+  assert.equal(Quattro.rootDriveOf("nvme2n1",
+    Quattro.parseBlockTree('KNAME="loop0" NAME="nvme2n1" TYPE="loop"\n'), "kname"), null,
     "a row whose NAME is nvme2n1 is not a kernel name nvme2n1");
-  same(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("nvme2n1 nvme2n1 disk \n"), "kname"),
+  same(Quattro.rootDriveOf("nvme2n1",
+    Quattro.parseBlockTree('KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk"\n'), "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 0 });
 });
 

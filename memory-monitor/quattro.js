@@ -1883,8 +1883,8 @@ function parseRootSource(text) {
 // shape mount-monitor's own candidate read uses for the same reason. Pairs output
 // quotes every value, so a volume name containing a space stays one value and an
 // empty column stays an empty column instead of shifting TYPE and PKNAME onto the
-// wrong token, and it has no header row to strip (-n cannot be combined with -P).
-// Inside those quotes libsmartcols hex-escapes every control character, quote,
+// wrong token, and it carries no header row, so the argv needs no -n to suppress
+// one. Inside those quotes libsmartcols hex-escapes every control character, quote,
 // backslash, dollar, backtick and non-ASCII byte as \xHH - the escape form
 // findmnt's columns print too - so every value goes through the same
 // unescapeFindmnt before it is validated, and a volume name reaches the table's
@@ -1892,44 +1892,28 @@ function parseRootSource(text) {
 // KNAME is what /proc/diskstats calls the device, NAME is what a human calls it (an
 // LVM volume group reads vg--root there and dm-0 there, a LUKS volume its own
 // label), TYPE is what it is, PKNAME is the row to walk up. A row whose kernel name
-// is not a device name is not a device row. The flat column shape is still read, so
-// an lsblk that ignored the request still resolves - but a flat row whose columns
-// do not line up into name, type and at most one parent is skipped rather than
-// half-read, because a name containing a space is exactly what breaks a raw table
-// into the wrong tokens.
+// is not a device name is not a device row, and a row that is not pairs output is
+// no row at all: pairs is the only shape the widget's own argv asks lsblk for, so
+// an answer in any other shape reads as no device table, and the root degrades to
+// the honest unknown row rather than a half-read one.
 var LSBLK_PAIR = /([A-Z_]+)="((?:[^"\\]|\\.)*)"/g;
-var LSBLK_FLAT_MAX_TOKENS = 4;
 
 function blockTreeRow(line) {
   const trimmed = line.trim();
   if (trimmed.length === 0 || trimmed.indexOf("#") === 0) return null;
-  let kname = null;
-  let name = null;
-  let type = "";
-  let pkname = null;
-  if (trimmed.indexOf("=") >= 0) {
-    const fields = {};
-    const pair = new RegExp(LSBLK_PAIR.source, "g");
-    let match;
-    while ((match = pair.exec(trimmed)) !== null)
-      fields[match[1].toLowerCase()] = unescapeFindmnt(match[2]);
-    if (fields.kname === undefined) return null;
-    kname = fields.kname;
-    name = fields.name === undefined ? "" : fields.name;
-    type = fields.type === undefined ? "" : fields.type;
-    pkname = fields.pkname === undefined ? "" : fields.pkname;
-  } else {
-    const parts = trimmed.split(/\s+/);
-    if (parts.length < 3 || parts.length > LSBLK_FLAT_MAX_TOKENS) return null;
-    kname = parts[0];
-    name = parts[1];
-    type = parts[2];
-    pkname = parts.length > 3 ? parts[3] : "";
-  }
-  if (!isBlockDeviceName(kname)) return null;
+  const fields = {};
+  const pair = new RegExp(LSBLK_PAIR.source, "g");
+  let match;
+  while ((match = pair.exec(trimmed)) !== null)
+    fields[match[1].toLowerCase()] = unescapeFindmnt(match[2]);
+  if (fields.kname === undefined) return null;
+  const name = fields.name === undefined ? "" : fields.name;
+  const type = fields.type === undefined ? "" : fields.type;
+  const pkname = fields.pkname === undefined ? "" : fields.pkname;
+  if (!isBlockDeviceName(fields.kname)) return null;
   return {
-    kname: kname,
-    name: (isLookupLabel(name) || isBracketedLabel(name)) ? name : kname,
+    kname: fields.kname,
+    name: (isLookupLabel(name) || isBracketedLabel(name)) ? name : fields.kname,
     type: String(type).toLowerCase().slice(0, 16),
     pkname: isBlockDeviceName(pkname) ? pkname : null,
   };

@@ -672,8 +672,8 @@ idle pair 3003 ms wide and a busy pair bracketing an `O_DIRECT` read of a real
 324 MB file, which is what proves which field of the row is the drive's own busy
 time - the read moved that field by 77 ms and the queue-depth-scaled field
 beside it by 85 ms while every other disk in the capture stood still), the device
-table read in pairs output and the flat columns it still tolerates when they line
-up, the parent walk from a partition, an LVM or LUKS mapper and an md array to one
+table read in pairs output — the only shape the widget's argv asks for, an answer
+in any other shape reading as no table at all — the parent walk from a partition, an LVM or LUKS mapper and an md array to one
 drive — the array itself for md, never a member disk — and the refusals
 (loop-backed root images, `zram0`, NBD, `rbd`, `drbd`, AoE, optical drives,
 ram devices, a `/dev/fuse` mount, a tmpfs or remote root, a name a hostile
