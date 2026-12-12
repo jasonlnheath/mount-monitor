@@ -1,0 +1,6 @@
+KNAME="md127" NAME="md127" TYPE="raid1" PKNAME="nvme0n1p1"
+KNAME="md127p1" NAME="md127p1" TYPE="part" PKNAME="md127"
+KNAME="nvme0n1" NAME="nvme0n1" TYPE="disk" PKNAME=""
+KNAME="nvme0n1p1" NAME="nvme0n1p1" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme1n1" NAME="nvme1n1" TYPE="disk" PKNAME=""
+KNAME="nvme1n1p1" NAME="nvme1n1p1" TYPE="part" PKNAME="nvme1n1"

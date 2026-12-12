@@ -1,0 +1,13 @@
+# Shape-true stand-in for a named md array: lsblk prints the array's own kernel
+# name in KNAME (what /proc/diskstats answers to) and the array name whoever built
+# the array wrote in NAME. findmnt can print the array through /dev/md/<name>,
+# which is a human-name path: the answer must be the array, never one of its
+# member disks.
+KNAME="md127" NAME="data--raid" TYPE="raid1" PKNAME=""
+KNAME="md127p1" NAME="md127p1" TYPE="part" PKNAME="md127"
+KNAME="nvme0n1" NAME="nvme0n1" TYPE="disk" PKNAME=""
+KNAME="nvme0n1p1" NAME="nvme0n1p1" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme1n1" NAME="nvme1n1" TYPE="disk" PKNAME=""
+KNAME="nvme1n1p1" NAME="nvme1n1p1" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk" PKNAME=""
+KNAME="nvme2n1p2" NAME="nvme2n1p2" TYPE="part" PKNAME="nvme2n1"

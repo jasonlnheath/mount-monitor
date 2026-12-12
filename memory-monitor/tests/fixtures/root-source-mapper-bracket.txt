@@ -1,0 +1,10 @@
+# Fixture note: a synthetic stand-in for `findmnt -n -o SOURCE /` on a machine
+# whose root volume is NAMED WITH BRACKETS of its own - the volume's name is
+# "data[1]", printed with no annotation because this root mount is not a
+# subvolume. Not something this rig has; it is what findmnt prints when a
+# machine does have one.
+# This same machine has a DIFFERENT volume, "data" with no brackets, on a
+# DIFFERENT disk (lsblk-tree-mapper-bracket.txt), and a source cut at its
+# first bracket keys that other volume: the brackets belong to the name, and
+# only the name - brackets included - is the key.
+/dev/mapper/data[1]

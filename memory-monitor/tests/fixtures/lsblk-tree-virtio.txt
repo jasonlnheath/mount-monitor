@@ -1,0 +1,6 @@
+KNAME="vda" NAME="vda" TYPE="disk" PKNAME=""
+KNAME="vda1" NAME="vda1" TYPE="part" PKNAME="vda"
+KNAME="vda2" NAME="vda2" TYPE="part" PKNAME="vda"
+KNAME="vda3" NAME="vda3" TYPE="part" PKNAME="vda"
+KNAME="zram0" NAME="zram0" TYPE="disk" PKNAME=""
+KNAME="loop0" NAME="loop0" TYPE="loop" PKNAME=""

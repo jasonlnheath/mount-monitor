@@ -156,10 +156,11 @@ Panel {
   // Round 2 doctrine: DRIVE codes only from the readings. RAM high is the
   // pressure gauge and the reserve battery, never an engine code; VRAM high
   // lights the coolant light only. Round 9: the codes family extends to
-  // system health - the monitor decodes the five boolean system reads
-  // (bar, kernel, GPU wedge, layer units, disk PSI) into code entries on the
-  // same taxonomy, and allCodes merges the two families into the ONE column,
-  // most critical at the top.
+  // system health - the monitor decodes the system reads (bar, kernel, GPU
+  // wedge, layer units, and the disk family, which round 14 made the root
+  // drive's own stall: drive busy corroborated by IO pressure) into code
+  // entries on the same taxonomy, and allCodes merges the two families into
+  // the ONE column, most critical at the top.
   readonly property var codes: Quattro.allCodes(Quattro.codesFromReadings(devices), mon("sysCodes", null))
 
   // Codes stay dimmed once their issue was dispatched (mockup .code.sent).

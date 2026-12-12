@@ -1,0 +1,12 @@
+# Shape-true stand-in for the case a second independent look found on PR #39: a
+# LUKS volume whose NAME is the same string a DIFFERENT disk's partition KNAME
+# already owns. The root here is the volume (/dev/mapper/nvme2n1p2, a dm name
+# findmnt prints verbatim), it sits on sda2 over sda, and the machine also has an
+# unrelated nvme2n1 with a real nvme2n1p2 partition. A resolver that drops the
+# source's namespace reads both sources as the one string "nvme2n1p2", answers
+# them with the kernel row, and measures the wrong disk.
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="dm-0" NAME="nvme2n1p2" TYPE="crypt" PKNAME="sda2"
+KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk" PKNAME=""
+KNAME="nvme2n1p2" NAME="nvme2n1p2" TYPE="part" PKNAME="nvme2n1"

@@ -1,0 +1,14 @@
+# Fixture note: a synthetic stand-in for `lsblk -P -o KNAME,NAME,TYPE,PKNAME` on
+# the same machine the bracket-named root sources are from: the root's own
+# volume dm-5 is named "data[1]" - brackets in the name itself - and sits on
+# sda2. A DIFFERENT volume, dm-6, is named "data" with no brackets and sits on
+# sdb2. The two names differ by the brackets alone, so only the whole name
+# tells the volumes apart: a key cut at the first bracket is the twin's key
+# and answers the twin's disk. Not a capture of this rig - this rig has no
+# device-mapper root.
+KNAME="dm-5" NAME="data[1]" TYPE="crypt" PKNAME="sda2"
+KNAME="dm-6" NAME="data" TYPE="crypt" PKNAME="sdb2"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sdb2" NAME="sdb2" TYPE="part" PKNAME="sdb"
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""

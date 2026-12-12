@@ -1,0 +1,13 @@
+# Shape-true stand-ins for network and network-like block devices this rig does
+# not have: a Ceph RBD image, a DRBD replicated volume, an AoE disk. lsblk calls
+# all three TYPE disk - a kernel that exports a remote or mirrored volume as a
+# block device has no reason to say so in the TYPE column - and none of them is
+# physical media a root drive code may blame.
+KNAME="rbd0" NAME="rbd0" TYPE="disk" PKNAME=""
+KNAME="rbd0p1" NAME="rbd0p1" TYPE="part" PKNAME="rbd0"
+KNAME="drbd0" NAME="drbd0" TYPE="disk" PKNAME=""
+KNAME="drbd0p1" NAME="drbd0p1" TYPE="part" PKNAME="drbd0"
+KNAME="aoe0" NAME="aoe0" TYPE="disk" PKNAME=""
+KNAME="nbd1" NAME="ceph-mon" TYPE="disk" PKNAME=""
+KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk" PKNAME=""
+KNAME="nvme2n1p2" NAME="nvme2n1p2" TYPE="part" PKNAME="nvme2n1"

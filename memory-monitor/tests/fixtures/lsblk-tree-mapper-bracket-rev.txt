@@ -1,0 +1,12 @@
+# Fixture note: the SAME machine and rows as lsblk-tree-mapper-bracket.txt, in
+# the other order lsblk could answer them in - the twin-named volume dm-6
+# first and the root's own bracket-named volume dm-5 last - which is the
+# order a first-bracket key would find the twin in. A volume "data[1]" on
+# sda2, a different volume "data" on sdb2, brackets apart. Not a capture of
+# this rig - this rig has no device-mapper root.
+KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="sdb2" NAME="sdb2" TYPE="part" PKNAME="sdb"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="dm-6" NAME="data" TYPE="crypt" PKNAME="sdb2"
+KNAME="dm-5" NAME="data[1]" TYPE="crypt" PKNAME="sda2"

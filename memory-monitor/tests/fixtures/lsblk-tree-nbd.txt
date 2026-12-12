@@ -1,0 +1,4 @@
+KNAME="nbd0" NAME="nbd0" TYPE="disk" PKNAME=""
+KNAME="nbd0p1" NAME="nbd0p1" TYPE="part" PKNAME="nbd0"
+KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk" PKNAME=""
+KNAME="nvme2n1p2" NAME="nvme2n1p2" TYPE="part" PKNAME="nvme2n1"

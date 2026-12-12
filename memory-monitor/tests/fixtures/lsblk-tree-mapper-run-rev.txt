@@ -1,0 +1,10 @@
+# The same two volumes as lsblk-tree-mapper-run.txt with the row order turned
+# round: the double-spaced volume "a  b" on sdc is listed first, the single
+# spaced "a b" on sda second. A lookup that reaches the wrong one depends on
+# which row got indexed first, so both orders are asserted.
+KNAME="dm-8" NAME="a  b" TYPE="crypt" PKNAME="sdc2"
+KNAME="sdc2" NAME="sdc2" TYPE="part" PKNAME="sdc"
+KNAME="sdc" NAME="sdc" TYPE="disk" PKNAME=""
+KNAME="dm-7" NAME="a b" TYPE="crypt" PKNAME="sda2"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
