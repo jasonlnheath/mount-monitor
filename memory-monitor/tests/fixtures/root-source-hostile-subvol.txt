@@ -1,0 +1,1 @@
+/dev/nvme2n1p2[/data\x20sub;rm\x20-rf\x20/]

@@ -291,12 +291,69 @@ calibrated curves, codes watch discrete faults):
   consecutive polls, is the fault; one restart alone - your own deliberate
   `systemctl restart` - never is. A unit that is not installed drops off the
   list.
-- **DISK** - IO pressure sustained past a bar: the kernel's IO stall score
-  (`some avg60` from `/proc/pressure/io`) at or over 10 for two consecutive
-  polls lights amber, at or over 25 lights red. These are honest first cuts,
-  revisited when calibration exists. Swap stays the predictive gauge tripwire
-  it is; DISK is the present-tense stall code and reads the pressure file
-  only.
+- **DISK** - the physical drive under `/` busy past a bar, with the machine's
+  own IO stall score agreeing. The mount table's source for `/` is walked through
+  the kernel's own device table (`lsblk -P -o KNAME,NAME,TYPE,PKNAME`: pairs
+  output, the shape mount-monitor's own candidate read uses, because a volume name
+  with a space in it stays one quoted value instead of breaking one row into the
+  wrong tokens) to the
+  drive it sits on — a whole disk, or an md array, which is itself the drive —
+  so a partition, an LVM or LUKS mapper or a crypt container all end at one
+  drive, `nvme2n1` on the rig, and an md root stops at the array, never a
+  member disk. Rows are matched in two namespaces, because `findmnt` says which
+  namespace its source came from: a plain `/dev/<name>` is the kernel's own name and
+  is answered only by a row's `KNAME`, which is also the name `/proc/diskstats`
+  answers to, while a deeper path under `/dev/` — a device-mapper volume's
+  `/dev/mapper/<name>`, a named md array's `/dev/md/<name>`, an LVM `<vg>/<lv>`, a
+  `/dev/disk/by-uuid/…` link — is a name someone wrote and is answered only by that
+  name, lsblk's `NAME`. `NAME` is what whoever formatted a volume chose to call it,
+  and the two namespaces are indexed apart so neither borrows the other's answer: a
+  volume labelled `nvme2n1p2` reached through `/dev/mapper/` walks to the disk under
+  its own volume, a root mounted on the real `/dev/nvme2n1p2` stays on the disk its
+  own partition sits on, and a name that matches nothing in its own namespace stays
+  unresolved rather than naming a disk the root is not on. The name reported,
+  displayed and looked up in `/proc/diskstats` is always a validated `KNAME`; a
+  `NAME` match is a bounded way into the table and nothing more.
+  `findmnt`'s hex escapes are undone before a source is used, and the decoded
+  name keeps its whitespace exactly — a name-namespace source is the key into
+  `lsblk`'s `NAME` column, whose quoted pairs values print the same `\xHH`
+  escapes and are undone by the same decoder, so a non-ASCII volume name is the
+  same string on both sides of the lookup. A run of spaces or a space at either
+  end belongs to the volume's own name, never collapsed or trimmed into a
+  similar volume's. A name that holds a control character inside it is left
+  exactly as it is and refused outright, because a tab softened into a space
+  would land on a volume genuinely named with a space in that place: such a root
+  says its device could not be resolved. Control characters that are only
+  leading or trailing whitespace survive validation instead and stay part of the
+  exact key — they match their own row or nothing, never a lookalike. So
+  `/dev/mapper/my\x20disk` is the volume `my disk` and reaches the disk under it.
+  A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
+  loop, `zram` or a ram device — is not physical media and gets no drive half at
+  all: the row stays the honest unknown row that says the root drive could not be
+  resolved. A kernel that exports a remote or mirrored volume as a block device
+  does not say so in `TYPE`, and the name is what says it. That drive's
+  own busy time (`/proc/diskstats` field 13, `io_ticks`, milliseconds with a
+  request in flight) becomes a percent of the wall time between two samples. The
+  band is the **milder** of the two halves, each judged against its own bars:
+  the drive at or over 60 percent busy together with the kernel's IO stall score
+  (`some avg60` from `/proc/pressure/io`) at or over 10 lights amber on two
+  consecutive polls, the drive at or over 85 with the score at or over 25 lights
+  red on one poll. The drive's own bars sit clear of this rig's measured ordinary
+  background busy — 33.4 percent over the idle capture's own window — so an
+  ordinary window never lends the drive half to a cloud wait. Machine-wide
+  pressure with the root drive idle raises nothing at all —
+  `/proc/pressure/io` is a machine-wide score that counts every mount, so a
+  wedged rclone, sshfs, NFS, CIFS or FUSE mount is a wait on someone else's disk,
+  and that is not this signal. A root drive pegged while the stall score stays
+  low raises nothing either: a drive busy with nobody waiting on it is workload,
+  not a stall. A drive that cannot be resolved, is not in `diskstats`, or cannot
+  be measured is an unknown row naming which of those it is, never a guess and
+  never a red. The named drive appears in the row, the hover
+  (`Drive: root drive nvme2n1, 40.0% busy, io pressure avg60 31.4`), the
+  diagnosis and the note. The pressure bars are honest first cuts; the drive's
+  own bars are set above the measured background, not guessed. Swap stays the
+  predictive gauge tripwire it is; DISK is the
+  present-tense stall code, and it is the physical drive's own.
 
 Round 11 adds two families. The first answers the night the machine wedged and
 a hard cycle was the only way out: the round-9 codes all die with the bar, so
@@ -447,7 +504,12 @@ wedge grep, the unit show, the IO pressure file) ride this same sample cycle —
 no second timer system, no poll cadence of their own. They are cheap reads:
 process liveness, unit properties, a journaled delta and a pressure file. Their
 decision state is session-only — the kernel log cursor, the layer climb memory
-and the disk amber run — and a shell restart re-baselines all of it. Round
+and the disk amber run — and a shell restart re-baselines all of it. The three
+root-drive reads of round 14 (`cat /proc/diskstats` every cycle, and
+`findmnt -n -o SOURCE /` plus `lsblk -P -o KNAME,NAME,TYPE,PKNAME` once per
+session, retried only when one of them fails) ride this same cycle too, and the
+root source read asks the mount table for its source column and nothing else —
+never a size, never a `statfs` — so a wedged mount cannot stall it. Round
 11's three crash readers (the boot-0 wedge grep every cycle; the previous-boot
 grep and the wtmp boundary read once per session) ride this same cycle, and
 the sustained-pressure code reads the same PSI sample — but the crash latch
@@ -588,7 +650,33 @@ the
 hostile-label regression, the cloud-mounts regression, the multi-instance
 one-alert/one-log-row/one-arm
 check, the install-layout check, an `install.sh` syntax check, a `SKILL.md`
-check, and `qmllint` on the QML. `tests/round8.test.mjs` pins the captain's
+check, and `qmllint` on the QML. `tests/disk-drive.test.mjs` is round 14's
+contract: the rig's own `findmnt`, `lsblk` and `/proc/diskstats` captures (an
+idle pair 3003 ms wide and a busy pair bracketing an `O_DIRECT` read of a real
+324 MB file, which is what proves which field of the row is the drive's own busy
+time - the read moved that field by 77 ms and the queue-depth-scaled field
+beside it by 85 ms while every other disk in the capture stood still), the device
+table read in pairs output and the flat columns it still tolerates when they line
+up, the parent walk from a partition, an LVM or LUKS mapper and an md array to one
+drive — the array itself for md, never a member disk — and the refusals
+(loop-backed root images, `zram0`, NBD, `rbd`, `drbd`, AoE, optical drives,
+ram devices, a `/dev/fuse` mount, a tmpfs or remote root, a name a hostile
+subvolume tried to write, a volume whose human `NAME` is another row's kernel
+`KNAME`, and the two namespaces kept apart — `/dev/mapper/nvme2n1p2` over one
+disk answered by its volume row while `/dev/nvme2n1p2` on another stays on its
+own disk, a named md array reached through `/dev/md/<name>` answered by the
+array and never a member), a mapper volume whose name `findmnt` escaped
+(`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), a
+non-ASCII volume name arriving as `\xHH`-escaped bytes from both `findmnt` and
+pairs output and resolving through them to its own disk, a
+volume whose name holds a run of two spaces resolving to its own disk and never
+the similar single-spaced volume's, in either row order, and a volume name
+holding a tab or a NUL refused outright rather than aliased onto that
+space-named twin (degraded to `device-unresolved`, in either row order), the
+both-halves corroboration matrix (pressure alone
+raises nothing, a pegged drive alone raises nothing, the milder half sets the
+band), what an unknown half degrades to, and the hover, diagnosis and note copy
+that names the drive. `tests/round8.test.mjs` pins the captain's
 third-test-drive rulings (the 2-second watch lane, 15/28 PSI, the 70%/86% swap
 ceilings shown in gigabytes on a 5 GB step, the `Now: XX% Free (x/y GiB)` hover,
 the 0-35 pressure face with true tick numbers, and the square-canvas toast

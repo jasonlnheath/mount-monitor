@@ -2451,6 +2451,7 @@ function systemAgentPrompt(alert) {
   } else if (sys === "layer") {
     fixed.push("Name the unit and its restart count and rate. Do not restart, stop, mask, or edit any unit yourself.");
   } else if (sys === "disk") {
+    fixed.push("This code is about the physical root drive named in the diagnosis, never a cloud, network or fuse mount.");
     fixed.push("Name the processes behind the IO stalls, ranked.");
   } else if (sys === "crash") {
     fixed.push("Name the wedge signature, which boot carried it, and when it fired. Quote the evidence lines. Do not reboot, format, unmount, or delete anything yourself.");
@@ -2467,7 +2468,7 @@ function sysKindWords(sys) {
   if (sys === "kernel") return "new kernel fault lines arrived in the kernel log";
   if (sys === "gpu") return "the NVIDIA driver shows the wedge signature in the kernel log";
   if (sys === "layer") return "a background systemd user unit keeps quietly restarting itself";
-  if (sys === "disk") return "IO pressure is sustained over the stall bar";
+  if (sys === "disk") return "the physical root drive is busy over the stall bar with machine IO pressure agreeing";
   if (sys === "crash") return "crash evidence was found in the system journal";
   if (sys === "ram") return "RAM pressure stayed over the red line for a sustained window";
   return "a system fault the dashboard caught";

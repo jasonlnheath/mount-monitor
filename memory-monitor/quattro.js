@@ -1348,8 +1348,10 @@ function codesEmptyText() {
 //   KERNEL new kernel fault lines (err and crit) since the last look
 //   GPU    the NVRM driver-wedge signature in the kernel log
 //   LAYER  a systemd user unit stuck climbing its own restart count
-//   DISK   IO pressure sustained past a bar (the present-tense stall code;
-//          swap stays the predictive gauge tripwire it already is)
+//   DISK   the ROOT DRIVE busy past a bar with the IO stall score
+//          corroborating it (the present-tense stall code; a cloud, network or
+//          fuse mount never wears it; swap stays the predictive gauge tripwire
+//          it already is)
 //
 // Polling joins the existing sample cadence in MemoryMonitor.qml (no second
 // timer system); everything decided here: the argvs, the parsers, the
@@ -1390,14 +1392,93 @@ var LAYER_UNITS = [
   "owed.service",
 ];
 
-// DISK bars, first cuts shipped as defaults and revisited when round 10's
-// calibration exists: kernel IO stall score (some avg60) at or over 10 for a
-// sustained window lights amber, 25 and over lights red. Sustained means two
-// consecutive polls at or over the amber bar; the red bar lights on one poll
-// (avg60 is already a sixty-second window).
+// DISK bars, one pair per half (the captain's 2026-12-11 rulings, after C3998
+// lit severe on a machine whose physical drives were idle for the whole
+// reading window): the machine's IO stall score (some avg60) keeps its own
+// first-cut bars, 10 amber and 25 red, and the ROOT DRIVE's busy percent
+// carries its own, higher bars, 60 amber and 85 red, set clear of the 33.4
+// percent ordinary background busy the round-14 idle capture measured on this
+// rig, so an ordinary window never lends the drive half to a cloud wait. Red
+// needs the drive busy past the drive red bar AND the score over its own, on
+// one poll (avg60 is already a sixty-second window); amber needs both halves
+// over their amber bars for DISK_SUSTAIN_POLLS consecutive polls. Pressure
+// alone never raises the code, and neither does a drive busy with nobody
+// waiting on it: the band is the milder of the two readings, because waiting
+// is what a stall is.
 var DISK_AMBER_AT = 10;
 var DISK_RED_AT = 25;
+var DISK_DRIVE_AMBER_AT = 60;
+var DISK_DRIVE_RED_AT = 85;
 var DISK_SUSTAIN_POLLS = 2;
+// /proc/diskstats is major, minor, name, then the stat fields in the kernel's
+// own order (Documentation/ABI/testing/procfs-diskstats, the 5.5+ layout this
+// rig's kernel prints): reads completed, reads merged, sectors read, time
+// reading, writes completed, writes merged, sectors written, time writing,
+// requests in progress, time spent doing I/Os, weighted time doing I/Os, then
+// the discard and flush fields. io_ticks is the 13th token on the row (index
+// 12): the milliseconds that device had at least one request in flight. Every
+// other field counts requests or sectors, or sums per-request latency across
+// concurrent requests, which is not what a busy drive means. Confirmed on the rig,
+// not assumed, against the captures committed with these tests: the busy pair
+// brackets one O_DIRECT read of a real 324 MB file whose wall window was measured
+// at 134 ms, and it moved index 12 by 77 ms and index 13 by 85 ms while every
+// write field (index 7, 9 and 10) and index 11 (requests in progress, 0 in both
+// captures) did not move at all. The device relation is no invariant to lean
+// on: a whole disk's busy time is not guaranteed to be at least a partition on
+// it - this rig's own sdb row reads fewer busy milliseconds than its sdb1 - so
+// the busy time read is always the resolved drive's own row, never a
+// partition's or a parent's. The weighted field is required to be there and
+// to be a number, and is never compared against the busy time: this rig's own
+// zram0 row reads 23780 busy against 15257 weighted and its nvme1n1p6 row 1 against 0, so a
+// weighted-below-busy check would throw away genuine kernel rows. A row too
+// short to carry the pair, or whose busy time is not a number, is skipped rather
+// than read as zero: a device this file cannot read is unknown, not idle.
+var DISKSTATS_NAME_AT = 2;
+var DISKSTATS_IO_TICKS_AT = 12;
+var DISKSTATS_WEIGHTED_AT = 13;
+var DISKSTATS_MIN_TOKENS = 14;
+// The busy percent is a delta over a window, so the window has to be long
+// enough to mean anything, and busy milliseconds cannot exceed the wall
+// milliseconds they were measured across.
+var DISK_BUSY_MIN_INTERVAL_MS = 1000;
+var DISK_BUSY_UNUSABLE_RATIO = 1.5;
+// What counts as a drive: a whole disk, or an md array, which is itself the
+// drive. lsblk types an md device from its md/level sysfs attribute,
+// lowercased - raid0, raid1, raid4, raid5, raid6, raid10, linear, faulty,
+// multipath - or "md" when the level is absent; it never prints the bare word
+// "raid". The md row's PKNAME is one of its member partitions, so the walk
+// stops at the array row and the code names and reads the array, not an
+// arbitrary member disk. A partition, a dm/LVM/crypt layer or a loop resolves
+// UP to a drive and never wears a code of its own.
+var BLOCK_DRIVE_TYPES = ["disk", "md", "linear", "faulty", "multipath"];
+var BLOCK_DRIVE_TYPE_PREFIX = "raid";
+var BLOCK_PARENT_MAX_HOPS = 8;
+// lsblk calls several block devices TYPE disk that are not physical media: a
+// loop image, zram, a raw RAM disk, an MTD/UBI flash device, and the network and
+// mirrored volumes - nbd, Ceph RBD (rbdN), DRBD (drbdN) and AoE (aoeN). lsblk
+// names every one of them with the kernel's own name in both KNAME and NAME, so
+// the deny-list is on the kernel name and never on a label. None of them may wear
+// a physical-drive code: a loop-backed image and a remote- or mirror-backed
+// volume are exactly the image and remote waits this code must not claim for the
+// machine's own root drive.
+var BLOCK_PSEUDO_PREFIXES = ["loop", "zram", "ram", "brd", "ftl", "fd", "nbd", "ubd",
+  "ubi", "ubiblock", "mtdblock", "rbd", "drbd", "aoe"];
+// findmnt prints a FUSE mount's SOURCE as /dev/fuse. That is the FUSE character
+// device, never a drive, and a fuse mount is exactly the remote-style wait this
+// code must not blame a physical root drive for.
+var NOT_DRIVE_SOURCE_NAMES = ["fuse"];
+// The mount table says which NAMESPACE a source came from, and the two namespaces
+// are not interchangeable. A plain /dev/<name> is the kernel's own name and may be
+// answered only by a row's KNAME; a deeper path under /dev/ is a name someone wrote
+// - a device-mapper volume's /dev/mapper/<name>, a named md array's /dev/md/<name>,
+// an LVM <vg>/<lv>, a /dev/disk/by-uuid link - and may be answered only by that
+// name. Keep them apart and the two questions have two answers. Drop the namespace
+// and /dev/mapper/nvme2n1p2 (a volume labelled with another disk's partition name,
+// over sda) and /dev/nvme2n1p2 (that partition, on nvme2n1) collapse into the one
+// string "nvme2n1p2", and a root sitting on the volume gets measured on a disk it
+// is nowhere near.
+var ROOT_MATCH_BY_KNAME = "kname";
+var ROOT_MATCH_BY_NAME = "name";
 
 // BAR restart recency: a quickshell younger than this window that did not
 // start with the session is a recent restart. A process started within
@@ -1457,6 +1538,25 @@ function barArgs() {
 
 function ioPsiArgs() {
   return ["cat", "/proc/pressure/io"];
+}
+
+// The root-drive half of the DISK reading. None of these three asks a
+// filesystem anything: no mount is opened or statfs'd by any of them, so none
+// of them can join a hung task the way an unfiltered findmnt size read does
+// (mount-monitor #38, the cloud-mount skip). diskstats is the per-cycle sample
+// the busy percent is measured between; the two reads that name the drive
+// answer once per session, the way the crash lane's prev-boot and wtmp reads
+// do, and re-run until they answer.
+function diskstatsArgs() {
+  return ["cat", "/proc/diskstats"];
+}
+
+function rootSourceArgs() {
+  return ["findmnt", "-n", "-o", "SOURCE", "/"];
+}
+
+function blockTreeArgs() {
+  return ["lsblk", "-P", "-o", "KNAME,NAME,TYPE,PKNAME"];
 }
 
 // --- round 9 parsers. Machine text in, plain records out. Nothing here
@@ -1553,6 +1653,427 @@ function parseIoPsi(text) {
     return { readable: v !== null, someAvg60: v };
   }
   return { readable: false, someAvg60: null };
+}
+
+// --- the root drive: naming it, and reading its own busy time ---------------
+//
+// The DISK code is about one device: the physical drive behind /. Which one is
+// not a setting and not a guess - it is read off this machine, the source of /
+// from findmnt and the device table from lsblk, and resolved UP the parent
+// chain to the whole disk it sits on. Nothing here is ever handed to a shell as
+// a string, but the name still comes from a mount table a partition label could
+// have shaped, so it is validated before it picks a row and before a sentence
+// repeats it.
+
+// A kernel block device name, and nothing else may be called one: letters,
+// digits, dot, underscore and hyphen, never a leading dash, bounded in length.
+// nvme2n1p2, dm-0, md127, vg--root, loop0, zram0 pass. A label, a subvolume
+// name, a path with a slash or a name that reads like a command flag does not.
+function isBlockDeviceName(value) {
+  const s = typeof value === "string" ? value : "";
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/.test(s);
+}
+
+// findmnt hex-escapes every byte outside printable ASCII, and the backslash
+// itself, inside its own columns: a device-mapper volume named "my disk" prints
+// as /dev/mapper/my\x20disk. The escape is undone before the name is validated -
+// the same rule mount-monitor's unescapeFindmnt applies to every column it reads
+// - so an escaped space is a space and not an illegal character, and an escaped
+// control character is a control character the validator can actually see. A name
+// that really contains the four characters \x20 arrives as \x5cx20... and stays
+// itself.
+function unescapeFindmnt(text) {
+  const s = String(text === undefined || text === null ? "" : text);
+  if (s.indexOf("\\x") < 0) return s;
+  let out = "";
+  let bytes = null;
+  let i = 0;
+  while (i < s.length) {
+    if (s.charAt(i) === "\\" && s.charAt(i + 1) === "x" &&
+        /^[0-9a-fA-F][0-9a-fA-F]$/.test(s.substring(i + 2, i + 4))) {
+      if (bytes === null) bytes = [];
+      bytes.push(parseInt(s.substring(i + 2, i + 4), 16));
+      i += 4;
+      continue;
+    }
+    if (bytes !== null) { out += utf8Decode(bytes); bytes = null; }
+    out += s.charAt(i);
+    i++;
+  }
+  if (bytes !== null) out += utf8Decode(bytes);
+  return out;
+}
+
+// A run of bytes back into characters, mount-monitor's decoder kept identical: a
+// non-ASCII name is printed as several \xNN and they decode together. This file
+// runs inside QML's JS engine, which has no TextDecoder. A byte sequence that is
+// not valid UTF-8 becomes U+FFFD rather than half a character.
+function utf8Decode(bytes) {
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const b = bytes[i];
+    if (b < 0x80) { out += String.fromCharCode(b); i++; continue; }
+    const extra = b >= 0xf0 ? 3 : (b >= 0xe0 ? 2 : (b >= 0xc0 ? 1 : 0));
+    let cp = b & (0xff >> (extra + 2));
+    let ok = extra > 0;
+    for (let k = 1; ok && k <= extra; k++) {
+      const c = bytes[i + k];
+      if (c === undefined || c < 0x80 || c > 0xbf) ok = false;
+      else cp = (cp << 6) | (c & 0x3f);
+    }
+    i += extra + 1;
+    if (!ok || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) { out += "\ufffd"; continue; }
+    if (cp <= 0xffff) out += String.fromCharCode(cp);
+    else {
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
+  return out;
+}
+
+// The name is also how a mount source FINDS its row in the device table, and that
+// is a wider allowance than a kernel name is: a device-mapper volume, an LVM
+// logical volume or an md array may be named with a space in it, and the name in
+// lsblk's NAME column is written by whoever made the volume. A label is bounded,
+// printable, and holds none of the characters that would make it a path or a
+// command. It is only ever a key into the table this file just read - the name
+// this file reports, displays and looks up in /proc/diskstats is always a row's
+// validated KNAME.
+var LOOKUP_LABEL_MAX = 96;
+var LOOKUP_LABEL_UNSAFE = /[\u0000-\u001f\u007f-\u009f<>"'`|&;()$\\/*{}\[\]]/;
+
+function isLookupLabel(value) {
+  if (typeof value !== "string") return false;
+  const s = value.trim();
+  if (s.length === 0 || s.length > LOOKUP_LABEL_MAX) return false;
+  return !LOOKUP_LABEL_UNSAFE.test(s);
+}
+
+// findmnt prints a block device's SOURCE as a path under /dev/ (a subvolume
+// mount adds the subvolume in brackets: /dev/nvme2n1p2[/@]; LVM and LUKS come
+// through /dev/mapper/; a named md array is /dev/md127 or /dev/md/<name>). Anything
+// else in that column names no drive: tmpfs, proc, an overlay, a squashfs image, a
+// FUSE mount, sshfs's host:/path, an rclone remote, a loop image file. The device
+// name is the last path component with the suffix stripped, the same strip
+// mount-monitor's deviceOf makes, taken out of the escaped form findmnt printed and
+// then validated: a strict kernel name when it is one, otherwise a lookup label, and
+// a by-id link or a hostile source that is neither names no drive at all. Which
+// namespace it came from travels with it: one component under /dev/ is the kernel's
+// name, anything deeper is a name path, and rootDriveOf answers each against its own
+// lsblk column.
+// The decoded mount source IS the lookup key, and the column it looks into holds
+// lsblk's NAME verbatim, so the key has to stay the exact string findmnt printed.
+// A device-mapper, LVM or md volume name may hold a run of spaces, or a space at
+// either end, and a key that lost one of them finds a DIFFERENT volume's disk - the
+// same wrong-drive naming the two namespaces above exist to rule out. Nothing is
+// collapsed and nothing is trimmed. A control character is left exactly as it is
+// too: softening a tab or a NUL into a space would alias such a name onto a volume
+// genuinely named with a space in that place, which is the same wrong drive in a
+// different shape. isLookupLabel refuses a name that holds a control character
+// inside it, and the root degrades to device-unresolved; a name whose control
+// characters are only leading or trailing whitespace survives it, because it
+// trims before it tests, and stays an exact key that matches its own row or
+// nothing - never a lookalike. What this file
+// reports and displays goes through sanitizePath and sanitizeText, which do
+// collapse and trim, because a sentence is not a key.
+var NAME_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+function decodedSourcePath(value) {
+  return String(value === undefined || value === null ? "" : value).slice(0, DEVICE_PATH_MAX);
+}
+
+function blockDeviceNameOf(value) {
+  const decoded = decodedSourcePath(unescapeFindmnt(value));
+  const raw = decoded.split("[")[0];
+  if (raw.indexOf("/dev/") !== 0) return null;
+  const rest = raw.slice("/dev/".length);
+  if (rest.length === 0) return null;
+  const base = rest.lastIndexOf("/") >= 0 ? rest.slice(rest.lastIndexOf("/") + 1) : rest;
+  const via = rest.indexOf("/") < 0 ? ROOT_MATCH_BY_KNAME : ROOT_MATCH_BY_NAME;
+  if (isBlockDeviceName(base)) return { name: base, via: via };
+  if (isLookupLabel(base)) return { name: base, via: via };
+  // A name this file refuses is still a row the mount table printed as a device,
+  // and a control character in it is called out because it must never be guessed
+  // at: it cannot be matched, and it must not be softened into a space, so the
+  // root says its device could not be resolved instead of naming a lookalike's
+  // disk. Any other unsafe name stays what it was - a row that names no drive.
+  if (NAME_CONTROL_CHARS.test(base)) return { name: null, via: via, namedDevice: true };
+  return null;
+}
+
+// `findmnt -n -o SOURCE /`: the first row that names a block device, plus the
+// source as it reads, for the diagnosis record, plus the namespace that source was
+// printed in. A row that names no device is not a drive, and null here means the
+// read answered and there is no drive behind /, which is a different fact from the
+// read failing. The one row shape that DID name something under /dev/ with a name
+// this file will not match - a control character inside it - is marked, because it
+// is an unresolved device rather than a mount that is not on one.
+function parseRootSource(text) {
+  const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
+  let sawRow = false;
+  let namedDevice = false;
+  for (const line of lines) {
+    const shown = line.trim();
+    if (shown.length === 0) continue;
+    sawRow = true;
+    const parsed = blockDeviceNameOf(shown);
+    if (parsed !== null && parsed.namedDevice === true) namedDevice = true;
+    if (parsed === null || parsed.name === null
+      || NOT_DRIVE_SOURCE_NAMES.indexOf(parsed.name) >= 0) continue;
+    return { name: parsed.name, shown: sanitizeText(shown, 96), via: parsed.via };
+  }
+  if (sawRow === false) return null;
+  const none = { name: null, shown: null, via: null };
+  if (namedDevice === true) none.namedDevice = true;
+  return none;
+}
+
+// `lsblk -P -o KNAME,NAME,TYPE,PKNAME`: the device table in pairs output, the
+// shape mount-monitor's own candidate read uses for the same reason. Pairs output
+// quotes every value, so a volume name containing a space stays one value and an
+// empty column stays an empty column instead of shifting TYPE and PKNAME onto the
+// wrong token, and it has no header row to strip (-n cannot be combined with -P).
+// Inside those quotes libsmartcols hex-escapes every control character, quote,
+// backslash, dollar, backtick and non-ASCII byte as \xHH - the escape form
+// findmnt's columns print too - so every value goes through the same
+// unescapeFindmnt before it is validated, and a volume name reaches the table's
+// index as the string it is really named with.
+// KNAME is what /proc/diskstats calls the device, NAME is what a human calls it (an
+// LVM volume group reads vg--root there and dm-0 there, a LUKS volume its own
+// label), TYPE is what it is, PKNAME is the row to walk up. A row whose kernel name
+// is not a device name is not a device row. The flat column shape is still read, so
+// an lsblk that ignored the request still resolves - but a flat row whose columns
+// do not line up into name, type and at most one parent is skipped rather than
+// half-read, because a name containing a space is exactly what breaks a raw table
+// into the wrong tokens.
+var LSBLK_PAIR = /([A-Z_]+)="((?:[^"\\]|\\.)*)"/g;
+var LSBLK_FLAT_MAX_TOKENS = 4;
+
+function blockTreeRow(line) {
+  const trimmed = line.trim();
+  if (trimmed.length === 0 || trimmed.indexOf("#") === 0) return null;
+  let kname = null;
+  let name = null;
+  let type = "";
+  let pkname = null;
+  if (trimmed.indexOf("=") >= 0) {
+    const fields = {};
+    const pair = new RegExp(LSBLK_PAIR.source, "g");
+    let match;
+    while ((match = pair.exec(trimmed)) !== null)
+      fields[match[1].toLowerCase()] = unescapeFindmnt(match[2]);
+    if (fields.kname === undefined) return null;
+    kname = fields.kname;
+    name = fields.name === undefined ? "" : fields.name;
+    type = fields.type === undefined ? "" : fields.type;
+    pkname = fields.pkname === undefined ? "" : fields.pkname;
+  } else {
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 3 || parts.length > LSBLK_FLAT_MAX_TOKENS) return null;
+    kname = parts[0];
+    name = parts[1];
+    type = parts[2];
+    pkname = parts.length > 3 ? parts[3] : "";
+  }
+  if (!isBlockDeviceName(kname)) return null;
+  return {
+    kname: kname,
+    name: isLookupLabel(name) ? name : kname,
+    type: String(type).toLowerCase().slice(0, 16),
+    pkname: isBlockDeviceName(pkname) ? pkname : null,
+  };
+}
+
+function parseBlockTree(text) {
+  const rows = [];
+  const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
+  for (const line of lines) {
+    const row = blockTreeRow(line);
+    if (row !== null) rows.push(row);
+  }
+  return rows;
+}
+
+// The whole drive a mount source sits on, by walking up PKNAME to the first row
+// that IS a drive. A chain that ends without one (a loop-backed image), a chain
+// that loops back on itself, a source with no row, or a chain deeper than the cap
+// is null: no drive, and no drive code. A drive-shaped row with a non-physical name
+// (zram, nbd, rbd, drbd, aoe, a loop) is null too.
+//
+// The name the code reports is the row's KNAME, the name the kernel and
+// /proc/diskstats use, and the name a partition table or a LUKS header could not
+// have written. lsblk's NAME column is a human name - an LVM volume's, an md
+// array's, a LUKS volume's label - and it is indexed in a namespace of its own,
+// apart from KNAME and never over it, because findmnt says which namespace a source
+// came from and `via` carries that here: a plain /dev/<name> is answered by KNAME
+// only, a /dev/mapper/<name>, /dev/md/<name> or <vg>/<lv> path by NAME only, and a
+// name that matches nothing in its own namespace stays unresolved rather than
+// borrowing the other namespace's disk. A volume labelled with the kernel name of a
+// real partition is the case that separation decides, in both directions. The
+// index is prototype-free for the same reason a name can be written by whoever made
+// the volume: it is built with no inherited keys, so a volume called __proto__
+// indexes as a volume and nothing else.
+function isPhysicalDriveName(value) {
+  if (!isBlockDeviceName(value)) return false;
+  const prefix = /^[a-z]+/.exec(value);
+  return prefix === null || BLOCK_PSEUDO_PREFIXES.indexOf(prefix[0]) < 0;
+}
+
+// The TYPE the walk stops on: an exact drive type, or an md personality whose
+// level starts with "raid" - the kernel's raid levels are a family, matched by
+// prefix rather than enumerated.
+function isDriveType(type) {
+  return typeof type === "string" &&
+    (type.indexOf(BLOCK_DRIVE_TYPE_PREFIX) === 0 ||
+      BLOCK_DRIVE_TYPES.indexOf(type) >= 0);
+}
+
+function rootDriveOf(sourceName, tree, via) {
+  if (sourceName === null || sourceName === undefined) return null;
+  if (!isLookupLabel(sourceName)) return null;
+  const rows = tree === null || tree === undefined ? null : asList(tree);
+  if (rows === null || rows.length === 0) return null;
+  const byKname = Object.create(null);
+  const byName = Object.create(null);
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    if (!isBlockDeviceName(row.kname)) continue;
+    if (byKname[row.kname] === undefined) byKname[row.kname] = row;
+  }
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    if (!isBlockDeviceName(row.kname)) continue;
+    // A NAME that is just the row's own kernel name is not a human label, and a
+    // name a human wrote is indexed here even when the same string is some other
+    // row's kernel name - the two namespaces are asked separately.
+    if (!isLookupLabel(row.name) || row.name === row.kname) continue;
+    if (byName[row.name] === undefined) byName[row.name] = row;
+  }
+  const asked = via === ROOT_MATCH_BY_NAME ? byName : byKname;
+  // An omitted or unknown namespace asks the strict question, the kernel's: a source
+  // that could have come from either is answered by its own kernel row or not at
+  // all, which degrades to the unknown row rather than to someone else's disk.
+  let row = asked[sourceName];
+  if (row === undefined) return null;
+  const seen = {};
+  for (let hops = 0; hops <= BLOCK_PARENT_MAX_HOPS; hops++) {
+    if (seen[row.kname] === true) return null;
+    seen[row.kname] = true;
+    if (isDriveType(row.type))
+      return isPhysicalDriveName(row.kname)
+        ? { device: row.kname, name: row.name, type: row.type, hops: hops }
+        : null;
+    if (row.pkname === null || row.pkname === undefined || row.pkname === row.kname) return null;
+    // PKNAME is a kernel name, so the walk up is always in the KNAME namespace.
+    const parent = byKname[row.pkname];
+    if (parent === undefined) return null;
+    row = parent;
+  }
+  return null;
+}
+
+// /proc/diskstats, every device's own busy milliseconds. A row too short to
+// carry io_ticks and its weighted pair, whose busy time is not a number, or
+// whose weighted companion is not a number is skipped rather than read as zero:
+// a device this file cannot read is unknown, not idle.
+function parseDiskStats(text) {
+  const devices = {};
+  const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
+  for (const line of lines) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < DISKSTATS_MIN_TOKENS) continue;
+    const name = isBlockDeviceName(parts[DISKSTATS_NAME_AT]) ? parts[DISKSTATS_NAME_AT] : null;
+    if (name === null) continue;
+    const ioTicks = asNumber(parts[DISKSTATS_IO_TICKS_AT]);
+    const weighted = asNumber(parts[DISKSTATS_WEIGHTED_AT]);
+    if (ioTicks === null || weighted === null || ioTicks < 0 || weighted < 0) continue;
+    devices[name] = { ioTicksMs: ioTicks };
+  }
+  return { readable: Object.keys(devices).length > 0, devices: devices };
+}
+
+// The drive's busy percent between two samples of its own io_ticks. Null when
+// the pair means nothing: a different device (a re-resolved root is a different
+// drive, not a delta), a window too short to read, a counter that went
+// backwards (a re-registering device), or busy time more than half again the
+// wall time it was measured across (a sample pair to throw away, not a drive
+// reading 100% busy).
+function diskBusyPercent(prev, current) {
+  const p = prev && typeof prev === "object" ? prev : {};
+  const c = current && typeof current === "object" ? current : {};
+  if (p.device !== c.device) return null;
+  const t0 = asNumber(p.atMs), t1 = asNumber(c.atMs);
+  const i0 = asNumber(p.ioTicksMs), i1 = asNumber(c.ioTicksMs);
+  if (t0 === null || t1 === null || i0 === null || i1 === null) return null;
+  const elapsed = t1 - t0;
+  if (elapsed < DISK_BUSY_MIN_INTERVAL_MS) return null;
+  const delta = i1 - i0;
+  if (delta < 0) return null;
+  if (delta > elapsed * DISK_BUSY_UNUSABLE_RATIO) return null;
+  return Math.round(Math.min(100, (delta / elapsed) * 100) * 10) / 10;
+}
+
+// The whole drive half of the DISK reading, in one call: the widget carries the
+// six readings and this file decides what they are. `reason` is why the drive
+// half is unknown, and "not-sampled-yet" is the baseline sample of a fresh bar
+// or a freshly re-resolved drive - there is no delta to read from it yet, and
+// nothing to say. `sample` is what the next poll measures against, and it is
+// always offered, even when the percent could not be read from it.
+function rootDriveSample(sourceText, sourceOk, treeText, treeOk, statsText, statsOk,
+                         prevState, nowMs) {
+  const out = { resolved: false, device: null, type: null, source: null,
+    busyPct: null, reason: null, sample: null };
+  const source = sourceOk === true ? parseRootSource(sourceText) : null;
+  if (source === null) { out.reason = "source-unreadable"; return out; }
+  // The read answered and named no block device: / is on tmpfs, an overlay, a
+  // squashfs image, a FUSE or remote mount or a loop image file. There is no
+  // physical root drive to be busy, and that is said as itself. A row that DID
+  // name something under /dev/ with a name this file refuses is the other fact:
+  // a device is there and this file could not resolve it.
+  if (source.name === null) {
+    out.reason = source.namedDevice === true ? "device-unresolved" : "no-block-device";
+    return out;
+  }
+  out.source = source.shown;
+  // The namespace findmnt printed the source in goes with it: a /dev/mapper volume
+  // is answered by its own volume row, a plain /dev device by its kernel row, and
+  // never by the other namespace's row.
+  const drive = rootDriveOf(source.name, treeOk === true ? parseBlockTree(treeText) : null,
+    source.via);
+  if (drive === null) { out.reason = "device-unresolved"; return out; }
+  // The name every later step uses is the kernel's own, the one /proc/diskstats
+  // keys its row on and the one a partition table could not have written.
+  const device = drive.device;
+  out.resolved = true;
+  out.device = device;
+  out.type = drive.type;
+  if (statsOk !== true) { out.reason = "diskstats-unreadable"; return out; }
+  const stats = parseDiskStats(statsText);
+  const dev = stats.devices[device];
+  if (dev === undefined) {
+    out.reason = stats.readable ? "device-not-in-diskstats" : "diskstats-unreadable";
+    return out;
+  }
+  out.sample = { device: device, atMs: asNumber(nowMs), ioTicksMs: dev.ioTicksMs };
+  const prev = prevState && typeof prevState === "object" ? prevState : null;
+  const prevSample = prev === null || prev.sample === undefined ? null : prev.sample;
+  const pct = diskBusyPercent(prevSample, out.sample);
+  if (pct === null) {
+    out.reason = prevSample === null || prevSample.device !== device ? "not-sampled-yet" : "busy-unusable";
+    return out;
+  }
+  out.busyPct = pct;
+  return out;
+}
+
+// The row names the drive the code is about, the way every other system row
+// names its subject, and only ever from a name isBlockDeviceName accepted - a
+// mount source, a subvolume name or a volume label never reaches a sentence.
+// "Root drive" is the name the dash already wears for this instrument.
+function rootDriveLabel(device) {
+  return isBlockDeviceName(device) ? "Root drive " + device : "Root drive";
 }
 
 // --- round 9: one system code entry, the drive entry's exact shape ----------
@@ -1794,62 +2315,125 @@ function layerSysCode(units, readable, prev) {
   return { next: { seen: nextSeen, climbing: nextClimbing }, entries };
 }
 
-// --- DISK: IO pressure sustained past a bar ---------------------------------
+// --- DISK: the root drive busy past a bar, score corroborating -------------
 //
-// prev is { amberRuns: int, runStartMs: number|null }, the consecutive-poll
-// run at or over the amber bar and the epoch the run started. Red fires on
-// one poll (avg60 is already a sustained window); amber needs
-// DISK_SUSTAIN_POLLS consecutive polls. Swap stays the predictive gauge
-// tripwire it is: this code reads /proc/pressure/io and nothing else, and it
-// never touches the round-8 swap doctrine. runStartMs is the code's
-// occurrence identity (round 13): one sustained stall is one occurrence
-// however long it holds, and a stall that releases and re-sustains is a new
-// one. A missing clock (nowMs null) degrades to no identity, never to a
-// false one.
-function diskSysCode(psi, readable, prev, nowMs) {
+// prev is { amberRuns: int, runStartMs: number|null, sample: {device, atMs,
+// ioTicksMs}|null }: the consecutive-poll run at or over the amber bar, the
+// epoch the run started, and the last io_ticks sample. `drive` is
+// rootDriveSample's answer for this poll: whether the physical drive behind /
+// could be named at all, and how busy that drive itself was between the last
+// two samples of its own busy time.
+//
+// The band needs BOTH halves, each at or over its own bar (the captain's
+// 2026-12-11 rulings, and the reason C3998 was wrong the way it fired): the root
+// drive's own busy percent past the drive bars AND the machine's IO stall score
+// past the pressure bars. A score over the bar with the drive idle raises
+// nothing - that is what a slow cloud, network or
+// fuse mount looks like from the kernel's chair, and Quattro Dash ships no
+// verified-down mount monitor that could honestly call it anything else. A drive
+// pegged while the score stays low raises nothing either: a stall is waiting,
+// and nobody is waiting. Red fires on one poll (avg60 is already a sustained
+// window); amber needs DISK_SUSTAIN_POLLS consecutive polls. An unresolvable
+// drive, an unreadable diskstats, a device no diskstats row names, or an
+// unusable sample pair is the honest unknown row at the caution band, never a
+// confident red. Swap stays the predictive gauge tripwire it is: this code reads
+// /proc/pressure/io, /proc/diskstats, findmnt's root SOURCE and lsblk's device
+// table, and it never touches the round-8 swap doctrine. runStartMs stays the
+// code's occurrence identity (round 13): one sustained stall is one occurrence
+// however long it holds, and a stall that releases and re-sustains is a new one.
+// A missing clock (nowMs null) degrades to no identity, never to a false one.
+function diskSysCode(psi, readable, drive, prev, nowMs) {
   const memory = prev && typeof prev === "object" && prev.amberRuns !== undefined
-    ? { amberRuns: prev.amberRuns, runStartMs: asNumber(prev.runStartMs) }
-    : { amberRuns: 0, runStartMs: null };
+    ? { amberRuns: prev.amberRuns, runStartMs: asNumber(prev.runStartMs),
+        sample: prev.sample === undefined || prev.sample === null ? null : prev.sample }
+    : { amberRuns: 0, runStartMs: null, sample: null };
   const now = asNumber(nowMs);
-  if (!readable) {
-    return {
-      next: memory,
-      entry: sysCode("disk", SYS_SUBJECTS.disk, 1, "IO pressure unknown, pressure file unreadable.", SYS_STATUS.unknown, SYS_FIX.moderate,
-        { someAvg60: null, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT, amberRuns: null }),
-    };
+  const d = drive && typeof drive === "object" ? drive : {};
+  const label = rootDriveLabel(d.device);
+  const device = isBlockDeviceName(d.device) ? d.device : null;
+  // Whatever this poll decides, the io_ticks sample advances: a poll that could
+  // not read a percent still measured the drive, and the next poll measures from
+  // here. A poll that measured nothing keeps the last good sample, so a cycle
+  // that failed for ten minutes is one honest long window, not a lost baseline.
+  function carried() {
+    return { amberRuns: memory.amberRuns, runStartMs: memory.runStartMs,
+      sample: d.sample === undefined || d.sample === null ? memory.sample : d.sample };
   }
   const v = psi === null || psi === undefined || psi.someAvg60 === undefined || psi.someAvg60 === null
     ? null : asNumber(psi.someAvg60);
-  if (v === null) {
+  const busy = asNumber(d.busyPct);
+  // An unknown half is an unknown code: the caution band, SYS_STATUS.unknown,
+  // the plain SYS_FIX with no clear promise (an unknown row is a sensor state,
+  // not an occurrence, so codeOccurrenceOf names nothing and a right-click on
+  // it says so). The record's device and source fields are machine data the
+  // diagnosis fences and scrubs, never a sentence. The sustained run is held,
+  // not wiped: a read that failed is not evidence a stall released.
+  function unknownRow(issue, reason) {
     return {
-      next: memory,
-      entry: sysCode("disk", SYS_SUBJECTS.disk, 1, "IO pressure unknown, pressure file unreadable.", SYS_STATUS.unknown, SYS_FIX.moderate,
-        { someAvg60: null, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT, amberRuns: null }),
+      next: carried(),
+      entry: sysCode("disk", SYS_SUBJECTS.disk, 1, issue, SYS_STATUS.unknown, SYS_FIX.moderate,
+        { someAvg60: v, device: device, source: d.source === undefined ? null : d.source,
+          busyPct: busy, reason: reason, pressureAmberAt: DISK_AMBER_AT, pressureRedAt: DISK_RED_AT,
+          driveAmberAt: DISK_DRIVE_AMBER_AT, driveRedAt: DISK_DRIVE_RED_AT,
+          amberRuns: null }),
     };
   }
-  if (v >= DISK_RED_AT) {
+  if (!readable || v === null)
+    return unknownRow("IO pressure unknown, pressure file unreadable.", "pressure-unreadable");
+  const reason = typeof d.reason === "string" ? d.reason : "drive-unknown";
+  if (d.resolved !== true) {
+    if (reason === "source-unreadable")
+      return unknownRow(label + " unknown, the mount table could not be read.", reason);
+    if (reason === "no-block-device")
+      return unknownRow(label + " unknown, the root mount is not on a physical drive.", reason);
+    return unknownRow(label + " unknown, its device could not be resolved.", reason);
+  }
+  if (reason === "diskstats-unreadable")
+    return unknownRow(label + " busy unknown, diskstats unreadable.", reason);
+  if (reason === "device-not-in-diskstats")
+    return unknownRow(label + " busy unknown, diskstats names no such device.", reason);
+  // The baseline sample of a fresh bar (or of a root just re-resolved onto a
+  // different drive): there is a measurement and no delta yet, so there is
+  // nothing to report and no unknown row to nag with.
+  if (reason === "not-sampled-yet") return { next: carried(), entry: null };
+  if (busy === null)
+    return unknownRow(label + " busy unknown, the busy sample is unusable.", "busy-unusable");
+  const overRed = busy >= DISK_DRIVE_RED_AT && v >= DISK_RED_AT;
+  const overAmber = busy >= DISK_DRIVE_AMBER_AT && v >= DISK_AMBER_AT;
+  if (overRed) {
     const runStartMs = memory.runStartMs !== null ? memory.runStartMs : now;
     return {
-      next: { amberRuns: 0, runStartMs: runStartMs },
+      next: { amberRuns: 0, runStartMs: runStartMs, sample: carried().sample },
       entry: sysCode("disk", SYS_SUBJECTS.disk, 2,
-        "Disk stalls: IO pressure " + v.toFixed(1) + " over the red bar.",
+        label + " stalls: " + busy.toFixed(1) + "% busy, IO pressure " + v.toFixed(1) + " over the red bar.",
         SYS_STATUS.severe, ackFix(SYS_FIX.severe),
-        { someAvg60: v, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT, amberRuns: memory.amberRuns, runStartMs: runStartMs }),
+        { someAvg60: v, device: device, source: d.source === undefined ? null : d.source,
+          busyPct: busy, pressureAmberAt: DISK_AMBER_AT, pressureRedAt: DISK_RED_AT,
+          driveAmberAt: DISK_DRIVE_AMBER_AT, driveRedAt: DISK_DRIVE_RED_AT,
+          amberRuns: memory.amberRuns, runStartMs: runStartMs }),
     };
   }
-  if (v >= DISK_AMBER_AT) {
+  if (overAmber) {
     const runs = memory.amberRuns + 1;
     const runStartMs = memory.runStartMs !== null ? memory.runStartMs : now;
-    if (runs < DISK_SUSTAIN_POLLS) return { next: { amberRuns: runs, runStartMs: runStartMs }, entry: null };
+    if (runs < DISK_SUSTAIN_POLLS)
+      return { next: { amberRuns: runs, runStartMs: runStartMs, sample: carried().sample }, entry: null };
     return {
-      next: { amberRuns: runs, runStartMs: runStartMs },
+      next: { amberRuns: runs, runStartMs: runStartMs, sample: carried().sample },
       entry: sysCode("disk", SYS_SUBJECTS.disk, 1,
-        "Disk stalls: IO pressure " + v.toFixed(1) + " held " + runs + " polls.",
+        label + " stalls: " + busy.toFixed(1) + "% busy, IO pressure " + v.toFixed(1) + " held " + runs + " polls.",
         SYS_STATUS.moderate, ackFix(SYS_FIX.moderate),
-        { someAvg60: v, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT, amberRuns: runs, runStartMs: runStartMs }),
+        { someAvg60: v, device: device, source: d.source === undefined ? null : d.source,
+          busyPct: busy, pressureAmberAt: DISK_AMBER_AT, pressureRedAt: DISK_RED_AT,
+          driveAmberAt: DISK_DRIVE_AMBER_AT, driveRedAt: DISK_DRIVE_RED_AT,
+          amberRuns: runs, runStartMs: runStartMs }),
     };
   }
-  return { next: { amberRuns: 0, runStartMs: null }, entry: null };
+  // One half over the bar and the other not: the drive is busy with nobody
+  // waiting on it, or the machine is stalled on something that is not this
+  // drive - a cloud folder, a network mount, somebody else's disk. Neither is
+  // a root-drive stall and neither is a code, and the run resets.
+  return { next: { amberRuns: 0, runStartMs: null, sample: carried().sample }, entry: null };
 }
 
 // --- round 11: crash forensics ----------------------------------------------
@@ -2740,7 +3324,7 @@ function systemDiagnosisRecommendation(sys, sev) {
     return "identify the culprit module and whether the lines are still arriving. report first, propose second.";
   }
   if (sys === "disk") {
-    return "name the processes behind the io stalls, ranked. do not kill or throttle anything yourself.";
+    return "this code is about the physical root drive named in the detail, never a cloud, network or fuse mount. read that drive's own busy percent beside the machine io stall score before proposing anything. name the processes behind the io stalls on that drive, ranked. do not kill, throttle, format or unmount anything yourself.";
   }
   if (sys === "crash") {
     return "report what wedged, which boot carried it, and the evidence lines. propose only what the user can confirm. do not reboot, format, unmount, or delete anything yourself.";
@@ -2855,6 +3439,13 @@ function codeTip(code) {
     const evidence = crashEvidenceLine(d);
     if (evidence !== null) rows.push({ label: "Evidence:", text: evidence, cls: "" });
   }
+  // The DISK row's hover names the drive the code is about and the two numbers
+  // it needs, so a root-drive stall can be told from a cloud, network or fuse
+  // wait without opening the note (the captain's 2026-12-11 ruling).
+  if (c.alert && c.alert.sys === "disk") {
+    const drive = diskTipRow(c.alert.detail);
+    if (drive !== null) rows.push({ label: "Drive:", text: drive, cls: "" });
+  }
   if (codeAckable(c)) {
     rows.push({ label: "Clear:", text: "right click clears the code. it stays cleared until new evidence arrives.", cls: "" });
   }
@@ -2863,6 +3454,21 @@ function codeTip(code) {
     sev: c.sev,
     rows: rows,
   };
+}
+
+// The DISK hover's Drive row: the validated device name, the drive's own busy
+// percent and the machine stall score, or what is unknown about each. Unknown
+// is said as unknown, never as zero.
+function diskTipRow(d) {
+  const dd = d && typeof d === "object" ? d : {};
+  const device = isBlockDeviceName(dd.device) ? dd.device : null;
+  const busy = asNumber(dd.busyPct);
+  const avg = asNumber(dd.someAvg60);
+  const parts = [];
+  parts.push(device === null ? "root drive unknown" : "root drive " + device);
+  parts.push(busy === null ? "busy unknown" : busy.toFixed(1) + "% busy");
+  parts.push(avg === null ? "io pressure unknown" : "io pressure avg60 " + avg.toFixed(1));
+  return parts.join(", ");
 }
 
 // The Seen row: ISO timestamps off the record's epochs, or the wtmp boot ISO
