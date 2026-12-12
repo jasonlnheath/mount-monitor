@@ -1423,9 +1423,11 @@ var DISK_SUSTAIN_POLLS = 2;
 // brackets one O_DIRECT read of a real 324 MB file whose wall window was measured
 // at 134 ms, and it moved index 12 by 77 ms and index 13 by 85 ms while every
 // write field (index 7, 9 and 10) and index 11 (requests in progress, 0 in both
-// captures) did not move at all. The invariant this file reads rows on is the
-// device relation, proved on the rig's own capture: a whole disk's busy time is
-// at least any partition on it is. The weighted field is required to be there and
+// captures) did not move at all. The device relation is no invariant to lean
+// on: a whole disk's busy time is not guaranteed to be at least a partition on
+// it - this rig's own sdb row reads fewer busy milliseconds than its sdb1 - so
+// the busy time read is always the resolved drive's own row, never a
+// partition's or a parent's. The weighted field is required to be there and
 // to be a number, and is never compared against the busy time: this rig's own
 // zram0 row reads 23780 busy against 15257 weighted and its nvme1n1p6 row 1 against 0, so a
 // weighted-below-busy check would throw away genuine kernel rows. A row too

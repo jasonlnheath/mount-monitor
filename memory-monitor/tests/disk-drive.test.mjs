@@ -783,9 +783,9 @@ test("rootDriveLabel never prints a name it did not validate", () => {
 test("the busy field is io_ticks, and the field before it is requests in progress", () => {
   // Pinned against this rig's own capture rather than a memory of the kernel
   // ABI: field 13 of the row is the time the device had a request in flight,
-  // field 12 is the count of requests in flight right now (0 in an idle sample,
-  // 16 measured at the instant after a read burst), and field 14 is that busy
-  // time scaled by queue depth. What proves the index is the rig's own burst
+  // field 12 is the count of requests in flight right now (0 in both captures
+  // of the burst pair), and field 14 is that busy time scaled by queue depth.
+  // What proves the index is the rig's own burst
   // read back: the read moved the busy field by 77 ms and the queue-depth-scaled
   // field beside it by 85 ms, while every other disk in the same capture stood
   // exactly still.
@@ -822,7 +822,7 @@ test("the busy field is io_ticks, and the field before it is requests in progres
   assert.ok(rig.devices.zram0.ioTicksMs > 15257, "zram0's busy time is above its weighted time on this rig");
   assert.equal(rig.devices.nvme1n1p6.ioTicksMs, 1);
   // Busy time scaled by queue depth is not a busy percent. On this rig's burst the
-  // weighted field moved 86 ms against the busy field's 77, and on a quiet disk
+  // weighted field moved 85 ms against the busy field's 77, and on a quiet disk
   // the pair is nothing like a ratio. Only the busy field is a percent.
   const rowOf = (text, name) => String(text).split("\n")
     .find(line => line.trim().split(/\s+/)[2] === name).trim().split(/\s+/);
