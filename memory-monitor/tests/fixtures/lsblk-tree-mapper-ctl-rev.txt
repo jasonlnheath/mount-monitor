@@ -1,0 +1,12 @@
+# Shape-true stand-in for the fourth second look's machine: the root is on the
+# device-mapper volume whose name holds a control character - "a<TAB>b" on sdc,
+# written here as a literal tab inside the quoted NAME, because pairs output
+# quotes a value and keeps what is inside it - and another volume on the same
+# machine is named with a plain space, "a b", on sda. Building either volume
+# needs dmsetup, root and a disk, so these rows are shape-true, not measured.
+KNAME="dm-8" NAME="a	b" TYPE="crypt" PKNAME="sdc2"
+KNAME="sdc2" NAME="sdc2" TYPE="part" PKNAME="sdc"
+KNAME="sdc" NAME="sdc" TYPE="disk" PKNAME=""
+KNAME="dm-7" NAME="a b" TYPE="crypt" PKNAME="sda2"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""

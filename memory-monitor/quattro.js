@@ -1773,17 +1773,18 @@ function isLookupLabel(value) {
 // lsblk's NAME verbatim, so the key has to stay the exact string findmnt printed.
 // A device-mapper, LVM or md volume name may hold a run of spaces, or a space at
 // either end, and a key that lost one of them finds a DIFFERENT volume's disk - the
-// same wrong-drive naming the two namespaces above exist to rule out. So the source
-// gets only its control characters replaced (with a space, and isLookupLabel refuses
-// a name that still holds one): no collapsing whitespace runs, no trimming. What
-// this file reports and displays goes through sanitizePath and sanitizeText, which
-// do collapse and trim, because a sentence is not a key.
-var SOURCE_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+// same wrong-drive naming the two namespaces above exist to rule out. Nothing is
+// collapsed and nothing is trimmed. A control character is left exactly as it is
+// too: softening a tab or a NUL into a space would alias such a name onto a volume
+// genuinely named with a space in that place, which is the same wrong drive in a
+// different shape. isLookupLabel forbids every C0 and C1 byte, so it is what
+// refuses the name, and the root degrades to device-unresolved. What this file
+// reports and displays goes through sanitizePath and sanitizeText, which do
+// collapse and trim, because a sentence is not a key.
+var NAME_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 
 function decodedSourcePath(value) {
-  return String(value === undefined || value === null ? "" : value)
-    .replace(SOURCE_CONTROL_CHARS, " ")
-    .slice(0, DEVICE_PATH_MAX);
+  return String(value === undefined || value === null ? "" : value).slice(0, DEVICE_PATH_MAX);
 }
 
 function blockDeviceNameOf(value) {
@@ -1796,6 +1797,12 @@ function blockDeviceNameOf(value) {
   const via = rest.indexOf("/") < 0 ? ROOT_MATCH_BY_KNAME : ROOT_MATCH_BY_NAME;
   if (isBlockDeviceName(base)) return { name: base, via: via };
   if (isLookupLabel(base)) return { name: base, via: via };
+  // A name this file refuses is still a row the mount table printed as a device,
+  // and a control character in it is called out because it must never be guessed
+  // at: it cannot be matched, and it must not be softened into a space, so the
+  // root says its device could not be resolved instead of naming a lookalike's
+  // disk. Any other unsafe name stays what it was - a row that names no drive.
+  if (NAME_CONTROL_CHARS.test(base)) return { name: null, via: via, namedDevice: true };
   return null;
 }
 
@@ -1803,19 +1810,27 @@ function blockDeviceNameOf(value) {
 // source as it reads, for the diagnosis record, plus the namespace that source was
 // printed in. A row that names no device is not a drive, and null here means the
 // read answered and there is no drive behind /, which is a different fact from the
-// read failing.
+// read failing. The one row shape that DID name something under /dev/ with a name
+// this file will not match - a control character inside it - is marked, because it
+// is an unresolved device rather than a mount that is not on one.
 function parseRootSource(text) {
   const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
   let sawRow = false;
+  let namedDevice = false;
   for (const line of lines) {
     const shown = line.trim();
     if (shown.length === 0) continue;
     sawRow = true;
     const parsed = blockDeviceNameOf(shown);
-    if (parsed === null || NOT_DRIVE_SOURCE_NAMES.indexOf(parsed.name) >= 0) continue;
+    if (parsed !== null && parsed.namedDevice === true) namedDevice = true;
+    if (parsed === null || parsed.name === null
+      || NOT_DRIVE_SOURCE_NAMES.indexOf(parsed.name) >= 0) continue;
     return { name: parsed.name, shown: sanitizeText(shown, 96), via: parsed.via };
   }
-  return sawRow ? { name: null, shown: null, via: null } : null;
+  if (sawRow === false) return null;
+  const none = { name: null, shown: null, via: null };
+  if (namedDevice === true) none.namedDevice = true;
+  return none;
 }
 
 // `lsblk -P -o KNAME,NAME,TYPE,PKNAME`: the device table in pairs output, the
@@ -2012,8 +2027,13 @@ function rootDriveSample(sourceText, sourceOk, treeText, treeOk, statsText, stat
   if (source === null) { out.reason = "source-unreadable"; return out; }
   // The read answered and named no block device: / is on tmpfs, an overlay, a
   // squashfs image, a FUSE or remote mount or a loop image file. There is no
-  // physical root drive to be busy, and that is said as itself.
-  if (source.name === null) { out.reason = "no-block-device"; return out; }
+  // physical root drive to be busy, and that is said as itself. A row that DID
+  // name something under /dev/ with a name this file refuses is the other fact:
+  // a device is there and this file could not resolve it.
+  if (source.name === null) {
+    out.reason = source.namedDevice === true ? "device-unresolved" : "no-block-device";
+    return out;
+  }
   out.source = source.shown;
   // The namespace findmnt printed the source in goes with it: a /dev/mapper volume
   // is answered by its own volume row, a plain /dev device by its kernel row, and

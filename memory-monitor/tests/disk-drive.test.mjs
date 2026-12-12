@@ -612,6 +612,65 @@ test("a volume name's whitespace run is kept exactly, so a volume finds its own 
     "another disk's busy time is not this root's drive half, and raises no code");
 });
 
+test("a control character in a volume name is refused, not softened into a space", () => {
+  // Fourth second look, the residue of defect D1. Keeping the whitespace was
+  // right, but replacing a tab, a NUL, a DEL or a C1 byte with a space is the
+  // same wrong drive in another shape: a space is exactly what a different
+  // volume's name holds, so the root on "a<TAB>b" would be looked up as "a b"
+  // and land on that volume's disk. The control character stays in the string,
+  // isLookupLabel is what refuses it, and the answer is device-unresolved.
+  for (const name of ["a\tb", "a\u0000b", "a\u007fb", "a\u001bb", "a\nb"]) {
+    assert.equal(Quattro.isBlockDeviceName(name), false, "a kernel name holds no control character");
+    assert.equal(Quattro.isLookupLabel(name), false, "a lookup label holds no control character");
+    same(Quattro.blockDeviceNameOf("/dev/mapper/" + name),
+      { name: null, via: "name", namedDevice: true },
+      "a source named with a control character names a device this file cannot resolve, and is never a space-named lookalike");
+  }
+  same(Quattro.blockDeviceNameOf("/dev/mapper/" + "a b"), { name: "a b", via: "name" },
+    "a plain space is still a name this file may look up");
+  for (const unsafe of ["a b;id", "a$(reboot)", "a\"b"]) {
+    assert.equal(Quattro.blockDeviceNameOf("/dev/mapper/" + unsafe), null,
+      "an unsafe name that is not a control character still names no drive");
+  }
+  const CTL_TREES = [fixture("lsblk-tree-mapper-ctl.txt"), fixture("lsblk-tree-mapper-ctl-rev.txt")];
+  const CTL_SOURCES = ["root-source-mapper-tab.txt", "root-source-mapper-nul.txt"];
+  for (const file of CTL_SOURCES) {
+    same(Quattro.parseRootSource(fixture(file)),
+      { name: null, shown: null, via: null, namedDevice: true },
+      `${file}: the row named something under /dev/, and this file could not resolve it`);
+  }
+  for (const text of CTL_TREES) {
+    const tree = Quattro.parseBlockTree(text);
+    // The machine is intact: the space-named volume still finds its own disk, in
+    // either row order, and the control-named volume is still reachable by the
+    // name the kernel gave it - which is the only name lsblk indexes for it.
+    same(Quattro.rootDriveOf("a b", tree, "name"),
+      { device: "sda", name: "sda", type: "disk", hops: 2 },
+      "the plain-spaced twin resolves to its own disk either way");
+    same(Quattro.rootDriveOf("dm-8", tree, "kname"),
+      { device: "sdc", name: "sdc", type: "disk", hops: 2 },
+      "the control-named volume's own kernel name still resolves");
+    assert.equal(Quattro.rootDriveOf("a\tb", tree, "name"), null,
+      "its own name is never a key into the table");
+    for (const file of CTL_SOURCES) {
+      const w = widget({ source: fixture(file), tree: text, stats: RIG_STATS, device: "sda" });
+      const base = w.sample(0, 0);
+      assert.equal(base.resolved, false);
+      assert.equal(base.device, null, "no drive is named, because none was resolved");
+      assert.equal(base.reason, "device-unresolved");
+      assert.equal(base.busyPct, null, "nothing is measured on a drive that was not resolved");
+      // Pegging the twin's disk with the machine's pressure score far over its red
+      // bar is exactly the shape of the old wrong-drive red. It stays the caution
+      // row that says this file cannot tell.
+      const out = w.poll(1990, POLL_MS, 45.0);
+      assert.equal(out.entry.issue, "Root drive unknown, its device could not be resolved.");
+      assert.equal(out.entry.band, 1, "an unresolved device is never a red band");
+      assert.equal(out.entry.alert.detail.device, null);
+      assert.equal(out.entry.alert.detail.reason, "device-unresolved");
+    }
+  }
+});
+
 test("a network or mirrored block device is not a physical root drive", () => {
   // lsblk calls all of these TYPE disk. A kernel that exports a remote or mirrored
   // volume as a block device has no reason to say so in the TYPE column, and an
@@ -1161,6 +1220,10 @@ test("DISK: an unknown drive half is an honest unknown row at the caution band, 
       "Root drive unknown, its device could not be resolved."],
     [fixture("root-source-hostile-name.txt"), true, RIG_TREE, true, RIG_STATS, true,
       "Root drive unknown, the root mount is not on a physical drive."],
+    [fixture("root-source-mapper-tab.txt"), true, fixture("lsblk-tree-mapper-ctl.txt"), true,
+      RIG_STATS, true, "Root drive unknown, its device could not be resolved."],
+    [fixture("root-source-mapper-nul.txt"), true, fixture("lsblk-tree-mapper-ctl-rev.txt"), true,
+      RIG_STATS, true, "Root drive unknown, its device could not be resolved."],
     [fixture("root-source-tmpfs.txt"), true, RIG_TREE, true, RIG_STATS, true,
       "Root drive unknown, the root mount is not on a physical drive."],
     ["/dev/fuse", true, RIG_TREE, true, RIG_STATS, true,
@@ -1383,20 +1446,26 @@ test("live: / sits on one named physical drive, and that drive's own busy time i
     done();
     return;
   }
-  // The layout invariant, on live data, across every device the file names: a
-  // whole disk has been busy at least as long as anything on it, and its
-  // weighted field never below its own busy time.
-  let checked = 0;
+  // What the kernel does promise about the busy field, checked on live data over
+  // every device this machine names: it is a millisecond counter, never a gauge,
+  // and it only moves forward.
+  let seen = 0;
   for (const row of tree) {
-    if (row.pkname === null || row.type === "loop") continue;
-    const child = first.devices[row.kname];
-    const whole = first.devices[row.pkname];
-    if (child === undefined || whole === undefined) continue;
-    checked += 1;
-    assert.ok(whole.ioTicksMs >= child.ioTicksMs,
-      `${row.pkname} io_ticks ${whole.ioTicksMs} is below its own member ${row.kname} ${child.ioTicksMs}`);
+    const now = first.devices[row.kname];
+    if (now === undefined) continue;
+    seen += 1;
+    assert.ok(Number.isFinite(now.ioTicksMs) && now.ioTicksMs >= 0,
+      `${row.kname} busy field ${now.ioTicksMs} is not a millisecond counter`);
   }
-  assert.ok(checked > 0, "no device pair on this machine could be checked");
+  assert.ok(seen > 0, "no device on this machine could be checked");
+  // What the kernel does NOT promise, and what this rig disproves against itself:
+  // that a whole disk has been busy at least as long as a partition on it. Its own
+  // sdb row reads 947082 ms of busy against its own sdb1's 1555302 ms, because the
+  // block layer accounts in-flight intervals per gendisk and a partition's interval
+  // set need not nest inside its parent's. Asserting it here fails on a machine
+  // that is merely working, so the field layout is pinned by the captured rig pair
+  // in the fixture tests instead, where busy moved 77 ms against weighted 85 ms and
+  // every other row in the same file stood still.
   // The bar's own two samples, one watch-lane interval apart, produce a busy
   // percent in the only range that means anything.
   const at0 = Date.now();
@@ -1408,7 +1477,15 @@ test("live: / sits on one named physical drive, and that drive's own busy time i
     done();
     return;
   }
-  const second = Quattro.parseDiskStats(secondText).devices[drive.device];
+  const secondAll = Quattro.parseDiskStats(secondText).devices;
+  for (const row of tree) {
+    const before = first.devices[row.kname];
+    const now = secondAll[row.kname];
+    if (before === undefined || now === undefined) continue;
+    assert.ok(now.ioTicksMs >= before.ioTicksMs,
+      `${row.kname} busy counter went backwards: ${before.ioTicksMs} ms then ${now.ioTicksMs} ms`);
+  }
+  const second = secondAll[drive.device];
   const pct = Quattro.diskBusyPercent(
     { device: drive.device, atMs: at0, ioTicksMs: first.devices[drive.device].ioTicksMs },
     { device: drive.device, atMs: at1, ioTicksMs: second.ioTicksMs });

@@ -1,0 +1,1 @@
+/dev/mapper/a\x00b

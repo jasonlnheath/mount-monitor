@@ -318,7 +318,10 @@ calibrated curves, codes watch discrete faults):
   name keeps its whitespace exactly — a name-namespace source is the key into
   `lsblk`'s verbatim `NAME` column, and a run of spaces or a space at either
   end belongs to the volume's own name, never collapsed or trimmed into a
-  similar volume's — so `/dev/mapper/my\x20disk` is the volume
+  similar volume's. A name that holds a control character is left exactly as it
+  is and refused outright, because a tab softened into a space would land on a
+  volume genuinely named with a space in that place: such a root says its device
+  could not be resolved. So `/dev/mapper/my\x20disk` is the volume
   `my disk` and reaches the disk under it.
   A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
   loop, `zram` or a ram device — is not physical media and gets no drive half at
@@ -660,7 +663,9 @@ own disk, a named md array reached through `/dev/md/<name>` answered by the
 array and never a member), a mapper volume whose name `findmnt` escaped
 (`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), a
 volume whose name holds a run of two spaces resolving to its own disk and never
-the similar single-spaced volume's, in either row order, the
+the similar single-spaced volume's, in either row order, and a volume name
+holding a tab or a NUL refused outright rather than aliased onto that
+space-named twin (degraded to `device-unresolved`, in either row order), the
 both-halves corroboration matrix (pressure alone
 raises nothing, a pegged drive alone raises nothing, the milder half sets the
 band), what an unknown half degrades to, and the hover, diagnosis and note copy
