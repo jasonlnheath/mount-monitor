@@ -19,7 +19,10 @@
 // file, wall window measured at 134 ms, which moved nvme2n1's io_ticks by 77 ms
 // and its weighted pair by 85 ms while every other disk in the file stayed
 // exactly where it was: the field layout and the measurement in one capture.
-// The idle pair is the same file 3003 ms later with nothing asked of the drive.
+// The idle pair is the same file 3003 ms later with nothing asked of the drive,
+// and its after capture is byte-identical to the busy pair's before one: the
+// idle window ends the moment the read burst begins, so one capture serves as
+// both.
 // diskstats-quiet-a.txt and diskstats-quiet-b.txt are the rig's own rows with
 // only nvme2n1's busy field changed, to express a drive that is quiet right now.
 // The lvm, crypt, raid, loop, nbd and virtio trees are shape-true stand-ins for
@@ -479,11 +482,14 @@ test("diskBusyPercent is the drive's busy milliseconds over the wall millisecond
   assert.equal(Quattro.diskBusyPercent(
     { device: "nvme2n1", atMs: 1000, ioTicksMs: 5259174 },
     { device: "nvme2n1", atMs: 3000, ioTicksMs: 5259251 }), 3.9);
-  // The rig's own idle capture: 1002 ms of busy time across 3003 ms of the
-  // machine's own background.
+  // The rig's own idle capture, loaded as the pair the bar would read: 1002 ms
+  // of busy time across the capture's real 3003 ms of the machine's own
+  // background.
+  const idleBefore = Quattro.parseDiskStats(fixture("diskstats-rig-idle-before.txt"));
+  const idleAfter = Quattro.parseDiskStats(fixture("diskstats-rig-idle-after.txt"));
   assert.equal(Quattro.diskBusyPercent(
-    { device: "nvme2n1", atMs: 1000, ioTicksMs: 5258172 },
-    { device: "nvme2n1", atMs: 4003, ioTicksMs: 5259174 }), 33.4);
+    { device: "nvme2n1", atMs: 1000, ioTicksMs: idleBefore.devices.nvme2n1.ioTicksMs },
+    { device: "nvme2n1", atMs: 4003, ioTicksMs: idleAfter.devices.nvme2n1.ioTicksMs }), 33.4);
   // A quiet drive (the diskstats-quiet fixtures) and a pegged one.
   assert.equal(Quattro.diskBusyPercent(
     { device: "nvme2n1", atMs: 1000, ioTicksMs: 5258172 },
@@ -671,6 +677,31 @@ test("DISK: a pegged root drive with nobody waiting on it raises nothing", () =>
   assert.equal(w.poll(1900, POLL_MS, 4.0).entry, null);
   assert.equal(w.prev.amberRuns, 0);
   assert.equal(w.prev.runStartMs, null);
+});
+
+test("DISK: the rig's own ordinary busy window raises nothing, the milder half sets the band", () => {
+  // The idle pair read the way the bar reads it: rootDriveSample measures the
+  // drive half between the two real captures across their 3003 ms window, and
+  // diskSysCode sees it beside the rig's own calm pressure capture. The
+  // machine's background busy is over the red bar on the drive half alone, and
+  // the calm stall score is the milder half, so nothing fires and a run
+  // already held resets.
+  const before = Quattro.parseDiskStats(fixture("diskstats-rig-idle-before.txt"));
+  const baseline = { device: "nvme2n1", atMs: T0, ioTicksMs: before.devices.nvme2n1.ioTicksMs };
+  const drive = Quattro.rootDriveSample(RIG_SOURCE, true, RIG_TREE, true,
+    fixture("diskstats-rig-idle-after.txt"), true, { sample: baseline }, T0 + 3003);
+  assert.equal(drive.resolved, true);
+  assert.equal(drive.device, "nvme2n1");
+  assert.equal(drive.busyPct, 33.4);
+  assert.ok(drive.busyPct >= Quattro.DISK_RED_AT,
+    "the rig's own background busy is over the red bar on the drive half alone");
+  const psi = Quattro.parseIoPsi(fixture("io-psi-calm.txt"));
+  const out = Quattro.diskSysCode(psi, psi.readable, drive,
+    { amberRuns: 1, runStartMs: T0, sample: baseline }, T0 + 3003);
+  assert.equal(out.entry, null);
+  assert.equal(out.next.amberRuns, 0);
+  assert.equal(out.next.runStartMs, null);
+  assert.ok(out.next.sample !== null);
 });
 
 test("DISK: both halves over the same bar is the code, and the milder half sets the band", () => {
