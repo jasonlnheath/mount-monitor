@@ -1776,10 +1776,11 @@ function isBracketedLabel(value) {
 // through /dev/mapper/; a named md array is /dev/md127 or /dev/md/<name>). Anything
 // else in that column names no drive: tmpfs, proc, an overlay, a squashfs image, a
 // FUSE mount, sshfs's host:/path, an rclone remote, a loop image file. The device
-// name is the last path component with findmnt's annotation stripped - the one
-// trailing bracket group whose content starts with the subvolume's slash, and
-// nothing else, because a volume's own name may contain brackets of its own -
-// taken out of the form findmnt printed and then validated: a strict kernel name
+// name is the last path component with findmnt's annotation stripped -
+// everything from the first "[/" to the end of the source, and nothing before
+// it, because a volume's own name may contain brackets of its own and the
+// annotation's subvolume path may contain brackets of its own - taken out of
+// the form findmnt printed and then validated: a strict kernel name
 // when it is one, otherwise a lookup label or a bracketed one, and a by-id link
 // or a hostile source that is neither names no drive at all. Which
 // namespace it came from travels with it: one component under /dev/ is the kernel's
@@ -1806,31 +1807,20 @@ function decodedSourcePath(value) {
   return String(value === undefined || value === null ? "" : value).slice(0, DEVICE_PATH_MAX);
 }
 
-// findmnt's own annotation on a mount source: the one trailing bracket group
-// whose content is the mount's root and starts with its slash ([/@],
-// [/@home]). Only that group comes off, from the end of the source - the
-// source is never cut at its first bracket, because a device-mapper or md
-// volume may itself be named with brackets: data[1] and data[1][/@] are both
-// the volume data[1] (the second mounted from subvolume /@), while a trailing
-// group whose content has no slash is part of the volume's own name and stays.
-// The group's opener is found by walking the brackets, not by taking the last
-// one: a subvolume may itself be named with brackets, and data[/a[b]] is the
-// volume data mounted from subvolume /a[b], not some volume the inner bracket
-// would name.
+// findmnt composes the SOURCE column as source[root], and the mount's root -
+// a btrfs subvolume's path - always starts with its slash, so the first "[/"
+// in a source is where findmnt's annotation begins. Everything from there to
+// the END of the source is the annotation, whatever brackets the root path
+// itself carries, balanced or not: a subvolume may be named "a]b" or "a[b",
+// and /dev/nvme2n1p2[/a]b] is the volume nvme2n1p2 mounted from "/a]b". A
+// source holding no "[/" keeps every bracket it printed, because a volume's
+// own name may itself contain brackets - but never a slash, which device-mapper,
+// md and vg names all refuse, so a "[/" is always findmnt's and never the
+// volume's own: data[1] and data[1][/@] are both the volume data[1].
 function stripSubvolSuffix(decoded) {
   const s = String(decoded);
-  if (s.length === 0 || s.charAt(s.length - 1) !== "]") return s;
-  let depth = 0;
-  let open = -1;
-  for (let i = s.length - 1; i >= 0; i--) {
-    const c = s.charAt(i);
-    if (c === "]") depth++;
-    else if (c === "[") {
-      depth--;
-      if (depth === 0) { open = i; break; }
-    }
-  }
-  if (open < 0 || s.charAt(open + 1) !== "/") return s;
+  const open = s.indexOf("[/");
+  if (open < 0) return s;
   return s.slice(0, open);
 }
 

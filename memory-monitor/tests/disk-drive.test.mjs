@@ -40,8 +40,8 @@
 // key) and the mapper-bracket pair (a volume NAMED with brackets -
 // /dev/mapper/data[1] - beside a bracket-less twin of the same prefix name on
 // another disk, with and without findmnt's [/@] annotation on top, which is the
-// compound shape: only the trailing slash-led group is findmnt's, so a key cut
-// at the first bracket is the twin's key). A busy window is measured between two diskstats READS, and a test that
+// compound shape: the annotation is everything from the first "[/" to the end
+// of the source, so a key cut at the first bracket is the twin's key). A busy window is measured between two diskstats READS, and a test that
 // wants a slow cycle says so with `extra.lagMs`, the reader that delays the commit
 // while the ticks were already read.
 import test from "node:test";
@@ -738,17 +738,18 @@ test("a volume name's trailing space is part of its key and is not trimmed into 
 });
 
 test("a volume name's own brackets are its key, not the prefix in front of them", () => {
-  // findmnt's own subvolume annotation is the one TRAILING bracket group whose
-  // content starts with the subvolume's slash (/dev/nvme2n1p2[/@]), and only
-  // that group is stripped, from the end of the source. But a device-mapper or
-  // md volume may be NAMED with brackets, and /dev/mapper/data[1] is then that
-  // volume's whole name - a source cut at its FIRST bracket keyed "data",
-  // which is a DIFFERENT volume's name on this machine, and the root was
-  // measured and named on that twin's disk. The compound
-  // /dev/mapper/data[1][/@] - the same bracket-named volume mounted from
-  // subvolume /@, findmnt's annotation riding on top of the volume's own
-  // brackets - is still the volume data[1] once the trailing slash-led group
-  // alone comes off, in either shape, in either row order.
+  // findmnt composes the SOURCE column as source[root], and the root - a
+  // btrfs subvolume's path - always starts with its slash, so the first "[/"
+  // marks findmnt's annotation: everything from there to the END of the source
+  // comes off and everything before it stays, whatever brackets either side
+  // carries. A device-mapper or md volume may be NAMED with brackets, and
+  // /dev/mapper/data[1] is then that volume's whole name - a source cut at its
+  // FIRST bracket keyed "data", which is a DIFFERENT volume's name on this
+  // machine, and the root was measured and named on that twin's disk, so the
+  // compound /dev/mapper/data[1][/@] is still the volume data[1]; and the
+  // annotation's own subvolume path may hold brackets of its own, balanced or
+  // not, because a subvolume name may: a subvolume "a]b" prints
+  // /dev/nvme2n1p2[/a]b], still the volume nvme2n1p2.
   same(Quattro.blockDeviceNameOf("/dev/mapper/data[1]"),
     { name: "data[1]", via: "name" },
     "the bracket belongs to the name, and the name is the whole component");
@@ -769,6 +770,19 @@ test("a volume name's own brackets are its key, not the prefix in front of them"
   same(Quattro.parseRootSource("/dev/nvme2n1p2[/@]\n"),
     { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/@]", via: "kname" },
     "the rig's own annotated source still keys the partition, by kname");
+  // The annotation's subvolume path may hold brackets that do not balance -
+  // findmnt prints the root's bytes raw - and the strip still finds the
+  // annotation at the first "[/", keys the partition, and resolves the rig's
+  // own drive: the DISK code's drive half is present, not a false row saying
+  // the root mount is not on a physical drive.
+  for (const line of ["/dev/nvme2n1p2[/a]b]\n", "/dev/nvme2n1p2[/a[b]\n"]) {
+    const parsed = Quattro.parseRootSource(line);
+    same(parsed, { name: "nvme2n1p2", shown: line.replace(/\n$/, ""), via: "kname" },
+      "an unbalanced subvolume name is still stripped as the annotation");
+    same(Quattro.rootDriveOf(parsed.name, Quattro.parseBlockTree(RIG_TREE), parsed.via),
+      { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 },
+      "an unbalanced subvolume name still resolves the root's own drive");
+  }
   for (const file of ["lsblk-tree-mapper-bracket.txt", "lsblk-tree-mapper-bracket-rev.txt"]) {
     const tree = Quattro.parseBlockTree(fixture(file));
     same(Quattro.rootDriveOf("data[1]", tree, "name"),
