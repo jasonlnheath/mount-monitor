@@ -1,0 +1,4 @@
+nbd0         nbd0         disk 
+nbd0p1       nbd0p1       part nbd0
+nvme2n1      nvme2n1      disk 
+nvme2n1p2    nvme2n1p2    part nvme2n1

@@ -254,23 +254,28 @@ test("the sustained families key on the condition's own start, not on now", () =
   assert.equal(Quattro.seenSuppressed(Quattro.codeOccurrenceOf(ramAt(1300000)), record), false,
     "pressure that released and re-crossed is a new occurrence");
 
-  const disk = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, { amberRuns: 0 }, 5000);
+  // The disk half needs both halves over the bar, so the drive side is pinned
+  // busy here and the run identity (the detail's runStartMs) is what carries the
+  // occurrence, unchanged by round 14's root-drive rule.
+  const diskDrive = () => ({ resolved: true, device: "nvme2n1", kname: "nvme2n1", type: "disk",
+    source: null, busyPct: 60, reason: null, sample: null });
+  const disk = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, diskDrive(), { amberRuns: 0 }, 5000);
   assert.notEqual(disk.entry, null);
   assert.equal(disk.entry.alert.detail.runStartMs, 5000, "the disk detail carries the run's start");
-  const sameRun = Quattro.diskSysCode({ readable: true, someAvg60: 31 }, true, disk.next, 7000);
+  const sameRun = Quattro.diskSysCode({ readable: true, someAvg60: 31 }, true, diskDrive(), disk.next, 7000);
   assert.equal(sameRun.entry.alert.detail.runStartMs, 5000, "the run start holds while the stall holds");
   const seenDisk = Quattro.seenMerge({}, Quattro.codeOccurrenceOf(sameRun.entry));
   assert.equal(Quattro.seenSuppressed(Quattro.codeOccurrenceOf(sameRun.entry), seenDisk[Quattro.SYS_SUBJECTS.disk]), true,
     "the same sustained run is the same occurrence");
-  const calm = Quattro.diskSysCode({ readable: true, someAvg60: 0.1 }, true, sameRun.next, 9000);
+  const calm = Quattro.diskSysCode({ readable: true, someAvg60: 0.1 }, true, diskDrive(), sameRun.next, 9000);
   assert.equal(calm.entry, null, "calm releases the code");
   // A re-sustained run inside the tolerance is the same avg60 window - the
   // same stall. A genuinely later one is a new occurrence.
-  const soon = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, calm.next, 30000);
+  const soon = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, diskDrive(), calm.next, 30000);
   assert.equal(Quattro.seenSuppressed(Quattro.codeOccurrenceOf(soon.entry), seenDisk[Quattro.SYS_SUBJECTS.disk]), true,
     "a run re-sustaining inside the 60 s window is the same stall");
-  const resustainedCalm = Quattro.diskSysCode({ readable: true, someAvg60: 0.1 }, true, soon.next, 40000);
-  const resustained = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, resustainedCalm.next, 70000);
+  const resustainedCalm = Quattro.diskSysCode({ readable: true, someAvg60: 0.1 }, true, diskDrive(), soon.next, 40000);
+  const resustained = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, diskDrive(), resustainedCalm.next, 70000);
   assert.equal(resustained.entry.alert.detail.runStartMs, 70000, "a new run starts a new occurrence");
   assert.equal(Quattro.seenSuppressed(Quattro.codeOccurrenceOf(resustained.entry), seenDisk[Quattro.SYS_SUBJECTS.disk]), false,
     "and it re-raises after the captain cleared the first");

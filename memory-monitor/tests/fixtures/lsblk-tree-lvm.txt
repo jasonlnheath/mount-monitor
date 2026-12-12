@@ -1,0 +1,7 @@
+loop0      loop0      loop 
+sda        sda        disk 
+sda1       sda1       part sda
+sda2       sda2       part sda
+sda5       sda5       part sda
+dm-0       vg--root   lvm sda5
+dm-1       vg--swap   lvm sda5

@@ -53,7 +53,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   to `crash-codes.json`, cleared by acknowledge) and the sustained RAM
   pressure code, plus round 13's once-per-occurrence seen ledger (the durable
   record that an engine code was already sent or cleared, riding the same
-  `crash-codes.json`). the VRAM
+  `crash-codes.json`) and round 14's root-drive DISK rule (which physical drive
+  `/` sits on, walked up `lsblk`'s PKNAME chain to the whole disk, its own
+  `/proc/diskstats` busy percent corroborating the machine IO stall score so a
+  cloud, network or fuse wait alone never lights the code). the VRAM
   per-process hover grid, cluster copy, the ISO symbol artwork) in
   `memory-monitor/quattro.js`,
   rendered by `QuattroDash.qml` / `QuattroSymbol.qml` under the same
@@ -141,6 +144,15 @@ at their own bands until the acknowledge ends the light.
 rule per family, the once-per-occurrence surfacing and send guard, the C2192
 right-click repro, a clear surviving a simulated bar restart through the
 state file, and the new-evidence re-raise rule.
+`tests/disk-drive.test.mjs` is round 14's contract: the rig's own `findmnt`,
+`lsblk` and `/proc/diskstats` captures (an idle pair and a busy pair bracketing
+a real `O_DIRECT` read, which is what pins which field of the row is the drive's
+busy time), the parent walk to one physical drive and its refusals (loop-backed
+root, `zram`, NBD, optical, ram devices, a `/dev/fuse` or tmpfs or remote root,
+a name a hostile subvolume tried to write), the both-halves corroboration matrix
+(pressure alone raises nothing, a pegged drive alone raises nothing, the milder
+half sets the band), what an unknown half degrades to, and the hover, diagnosis
+and note copy that names the drive.
 
 ## Contracts worth not breaking
 

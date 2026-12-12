@@ -1,0 +1,6 @@
+vda          vda          disk 
+vda1         vda1         part vda
+vda2         vda2         part vda
+vda3         vda3         part vda
+zram0        zram0        disk 
+loop0        loop0        loop 

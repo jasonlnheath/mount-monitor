@@ -1,0 +1,6 @@
+loop0        loop0        loop 
+nvme0n1      nvme0n1      disk 
+nvme0n1p1    nvme0n1p1    part nvme0n1
+nvme0n1p2    nvme0n1p2    part nvme0n1
+nvme0n1p3    nvme0n1p3    part nvme0n1
+dm-0         cryptroot    crypt nvme0n1p3

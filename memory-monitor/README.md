@@ -291,12 +291,29 @@ calibrated curves, codes watch discrete faults):
   consecutive polls, is the fault; one restart alone - your own deliberate
   `systemctl restart` - never is. A unit that is not installed drops off the
   list.
-- **DISK** - IO pressure sustained past a bar: the kernel's IO stall score
-  (`some avg60` from `/proc/pressure/io`) at or over 10 for two consecutive
-  polls lights amber, at or over 25 lights red. These are honest first cuts,
-  revisited when calibration exists. Swap stays the predictive gauge tripwire
-  it is; DISK is the present-tense stall code and reads the pressure file
-  only.
+- **DISK** - the physical drive under `/` busy past a bar, with the machine's
+  own IO stall score agreeing. The mount table's source for `/` is walked through
+  the kernel's own device table (`lsblk -o KNAME,TYPE,PKNAME`) to the whole
+  physical drive it sits on — a partition, an LVM or LUKS mapper, an md array or
+  a crypt container all end at one drive, `nvme2n1` on the rig — and that drive's
+  own busy time (`/proc/diskstats` field 13, `io_ticks`, milliseconds with a
+  request in flight) becomes a percent of the wall time between two samples. The
+  band is the **milder** of the two halves: the drive's busy percent and the
+  kernel's IO stall score (`some avg60` from `/proc/pressure/io`) both at or over
+  10 for two consecutive polls light amber, both at or over 25 light red on one
+  poll. Machine-wide pressure with the root drive idle raises nothing at all —
+  `/proc/pressure/io` is a machine-wide score that counts every mount, so a
+  wedged rclone, sshfs, NFS, CIFS or FUSE mount is a wait on someone else's disk,
+  and that is not this signal. A root drive pegged while the stall score stays
+  low raises nothing either: a drive busy with nobody waiting on it is workload,
+  not a stall. A drive that cannot be resolved, is not in `diskstats`, or cannot
+  be measured is an unknown row naming which of those it is, never a guess and
+  never a red, and a loop, zram, NBD or ram-device "disk" is not a physical drive
+  and gets no drive half at all. The named drive appears in the row, the hover
+  (`Drive: root drive nvme2n1, 40.0% busy, io pressure avg60 31.4`), the
+  diagnosis and the note. These bars are honest first cuts, revisited when
+  calibration exists. Swap stays the predictive gauge tripwire it is; DISK is the
+  present-tense stall code, and it is the physical drive's own.
 
 Round 11 adds two families. The first answers the night the machine wedged and
 a hard cycle was the only way out: the round-9 codes all die with the bar, so
@@ -447,7 +464,12 @@ wedge grep, the unit show, the IO pressure file) ride this same sample cycle —
 no second timer system, no poll cadence of their own. They are cheap reads:
 process liveness, unit properties, a journaled delta and a pressure file. Their
 decision state is session-only — the kernel log cursor, the layer climb memory
-and the disk amber run — and a shell restart re-baselines all of it. Round
+and the disk amber run — and a shell restart re-baselines all of it. The three
+root-drive reads of round 14 (`cat /proc/diskstats` every cycle, and
+`findmnt -n -o SOURCE /` plus `lsblk -n -l -o KNAME,NAME,TYPE,PKNAME` once per
+session, retried only when one of them fails) ride this same cycle too, and the
+root source read asks the mount table for its source column and nothing else —
+never a size, never a `statfs` — so a wedged mount cannot stall it. Round
 11's three crash readers (the boot-0 wedge grep every cycle; the previous-boot
 grep and the wtmp boundary read once per session) ride this same cycle, and
 the sustained-pressure code reads the same PSI sample — but the crash latch
@@ -588,7 +610,18 @@ the
 hostile-label regression, the cloud-mounts regression, the multi-instance
 one-alert/one-log-row/one-arm
 check, the install-layout check, an `install.sh` syntax check, a `SKILL.md`
-check, and `qmllint` on the QML. `tests/round8.test.mjs` pins the captain's
+check, and `qmllint` on the QML. `tests/disk-drive.test.mjs` is round 14's
+contract: the rig's own `findmnt`, `lsblk` and `/proc/diskstats` captures (an
+idle pair 3003 ms wide and a busy pair bracketing an `O_DIRECT` read of a real
+324 MB file, which is what proves which field of the row is the drive's own busy
+time - a whole disk is never less busy than any partition on it), the parent
+walk from a partition, an LVM or LUKS mapper and an md array to one physical
+drive and the refusals (loop-backed root images, `zram0`, NBD, optical drives,
+ram devices, a `/dev/fuse` mount, a tmpfs or remote root, a name a hostile
+subvolume tried to write), the both-halves corroboration matrix (pressure alone
+raises nothing, a pegged drive alone raises nothing, the milder half sets the
+band), what an unknown half degrades to, and the hover, diagnosis and note copy
+that names the drive. `tests/round8.test.mjs` pins the captain's
 third-test-drive rulings (the 2-second watch lane, 15/28 PSI, the 70%/86% swap
 ceilings shown in gigabytes on a 5 GB step, the `Now: XX% Free (x/y GiB)` hover,
 the 0-35 pressure face with true tick numbers, and the square-canvas toast

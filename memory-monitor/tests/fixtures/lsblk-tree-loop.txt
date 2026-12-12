@@ -1,0 +1,6 @@
+loop0        disk.img     loop 
+loop1        loop1        loop 
+dm-0         vg--img      lvm loop0
+dm-1         vg--img-root lvm dm-0
+zram0        zram0        disk 
+sr0          sr0          rom  

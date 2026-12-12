@@ -301,6 +301,21 @@ BarWidget {
   property bool unitShowOk: false
   property string ioPsiText: ""
   property bool ioPsiOk: false
+  // The DISK code's root-drive half (the captain's 2026-12-11 ruling): which
+  // physical drive is behind /, and that drive's own busy time. The two reads
+  // that NAME the drive answer once per session and re-run until they answer,
+  // like the crash lane's prev-boot and wtmp reads. diskstats is the per-cycle
+  // sample the busy percent is measured between. None of the three asks a
+  // filesystem anything, so none of them can join a hung cloud read. Every argv
+  // is quattro.js's, and which drive the code is about is decided there.
+  property string driveSourceText: ""
+  property bool driveSourceOk: false
+  property bool driveSourceDone: false
+  property string blockTreeText: ""
+  property bool blockTreeOk: false
+  property bool blockTreeDone: false
+  property string diskstatsText: ""
+  property bool diskstatsOk: false
   // Session state the decoders need: the kernel cursor (epoch of the newest
   // fault line already seen), the layer climb memory and the disk amber run.
   // None of it persists: a shell restart re-baselines, so "since the last
@@ -368,7 +383,7 @@ BarWidget {
   property bool calibWasQuiet: false
   property bool calibOrphanChecked: false
 
-  readonly property var readNames: ["meminfo", "psi", "swaps", "zram", "findmnt", "fstypes", "gpu", "apps", "bar", "kernel", "wedge", "units", "iopsi", "crashboot", "crashprev", "crashlast"]
+  readonly property var readNames: ["meminfo", "psi", "swaps", "zram", "findmnt", "fstypes", "gpu", "apps", "bar", "kernel", "wedge", "units", "iopsi", "diskstats", "drivesrc", "blocktree", "crashboot", "crashprev", "crashlast"]
 
   // What the next findmnt is allowed to ask about. Re-derived while the size read
   // is idle, before it starts, so the argv a running findmnt is running with is
@@ -407,10 +422,16 @@ BarWidget {
     wedgeProc.running = true;
     unitsProc.running = true;
     ioPsiProc.running = true;
+    diskstatsProc.running = true;
     crashbootProc.running = true;
     // The previous boot and the wtmp boundary never change during a session,
     // so their scans run once; a satisfied reader is marked done right here so
-    // the cycle gate stays exact.
+    // the cycle gate stays exact. The same is true of the two reads that name
+    // the root drive: the mount source of / and the device table change when
+    // the machine's storage does, not when a poll ticks, and the diskstats
+    // sample is what measures the gap between this cycle and the last one.
+    if (root.driveSourceDone) root.markDone("drivesrc"); else driveSourceProc.running = true;
+    if (root.blockTreeDone) root.markDone("blocktree"); else blockTreeProc.running = true;
     if (root.crashPrevDone) root.markDone("crashprev"); else crashprevProc.running = true;
     if (root.crashLastDone) root.markDone("crashlast"); else crashlastProc.running = true;
   }
@@ -451,6 +472,9 @@ BarWidget {
     if (wedgeProc.running) wedgeProc.running = false;
     if (unitsProc.running) unitsProc.running = false;
     if (ioPsiProc.running) ioPsiProc.running = false;
+    if (diskstatsProc.running) diskstatsProc.running = false;
+    if (driveSourceProc.running) driveSourceProc.running = false;
+    if (blockTreeProc.running) blockTreeProc.running = false;
     if (crashbootProc.running) crashbootProc.running = false;
     if (crashprevProc.running) crashprevProc.running = false;
     if (crashlastProc.running) crashlastProc.running = false;
@@ -499,7 +523,15 @@ BarWidget {
     var kernel = Quattro.kernelSysCode(Quattro.parseJournalLines(kernelJournalText), kernelJournalOk, sysKernelCursor);
     var gpu = Quattro.gpuSysCode(wedgeJournalText, wedgeJournalExit);
     var layer = Quattro.layerSysCode(Quattro.parseUnitShow(unitShowText), unitShowOk, sysLayerPrev);
-    var disk = Quattro.diskSysCode(ioPsi, ioPsiOk, sysDiskPrev, new Date().getTime());
+    // The root drive half first: which physical drive is behind /, and how busy
+    // that drive itself was since the last sample. The io_ticks sample rides the
+    // same session state the amber run does, so one poll measures against the
+    // last one, and sysCodesQuiet carries both forward untouched.
+    var driveNow = new Date().getTime();
+    var drive = Quattro.rootDriveSample(root.driveSourceText, root.driveSourceOk,
+      root.blockTreeText, root.blockTreeOk, root.diskstatsText, root.diskstatsOk,
+      sysDiskPrev, driveNow);
+    var disk = Quattro.diskSysCode(ioPsi, ioPsiOk, drive, sysDiskPrev, driveNow);
     var merged = Quattro.sysCodesQuiet(bar, kernel, gpu, layer, disk, root.calibQuiet());
     sysKernelCursor = merged.cursor;
     sysLayerPrev = merged.layerNext;
@@ -2081,6 +2113,58 @@ BarWidget {
       root.ioPsiOk = exitCode === 0;
       if (exitCode !== 0) console.warn("memory-monitor: /proc/pressure/io unreadable, exit", exitCode)
       root.markDone("iopsi");
+    }
+  }
+
+  // The root-drive half of the DISK reading: this drive's own busy time, read
+  // every cycle so the busy percent is a delta between two of the bar's own
+  // polls. An unreadable row is quattro.js's unknown state, never an idle drive.
+  Process {
+    id: diskstatsProc
+    command: Quattro.diskstatsArgs()
+    stdout: StdioCollector {
+      onStreamFinished: root.diskstatsText = this.text
+    }
+    stderr: StdioCollector { onStreamFinished: void this.text }
+    onExited: function(exitCode, exitStatus) {
+      root.diskstatsOk = exitCode === 0;
+      if (exitCode !== 0) console.warn("memory-monitor: /proc/diskstats unreadable, exit", exitCode)
+      root.markDone("diskstats");
+    }
+  }
+
+  // Which device is behind /, and the table that says what sits on it. Both are
+  // asked once per session (a re-resolved root is rare, and a failed read is
+  // retried by the next cycle because the lane is not marked done until it
+  // answers). findmnt is asked for SOURCE only, never a size, so no filesystem
+  // is statfs'd here - the mount-monitor #38 rule for a wedged cloud mount.
+  Process {
+    id: driveSourceProc
+    command: Quattro.rootSourceArgs()
+    stdout: StdioCollector {
+      onStreamFinished: root.driveSourceText = this.text
+    }
+    stderr: StdioCollector { onStreamFinished: void this.text }
+    onExited: function(exitCode, exitStatus) {
+      root.driveSourceOk = exitCode === 0;
+      root.driveSourceDone = exitCode === 0;
+      if (exitCode !== 0) console.warn("memory-monitor: root mount source unreadable, exit", exitCode)
+      root.markDone("drivesrc");
+    }
+  }
+
+  Process {
+    id: blockTreeProc
+    command: Quattro.blockTreeArgs()
+    stdout: StdioCollector {
+      onStreamFinished: root.blockTreeText = this.text
+    }
+    stderr: StdioCollector { onStreamFinished: void this.text }
+    onExited: function(exitCode, exitStatus) {
+      root.blockTreeOk = exitCode === 0;
+      root.blockTreeDone = exitCode === 0;
+      if (exitCode !== 0) console.warn("memory-monitor: lsblk device table unreadable, exit", exitCode)
+      root.markDone("blocktree");
     }
   }
 
