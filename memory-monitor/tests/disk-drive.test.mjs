@@ -27,9 +27,14 @@
 // only nvme2n1's busy field changed, to express a drive that is quiet right now.
 // The lvm, crypt, raid, loop, nbd and virtio trees are shape-true stand-ins for
 // storage this rig does not have, and so are the name-shadow tree (a volume whose
-// human name is another row's kernel name), the net tree (rbd, drbd, AoE and an
-// nbd a ceph client named after its monitor) and the mapper-spaced tree (a dm
-// volume named with a space in it, which only pairs output can carry).
+// human name is another row's kernel name), the mapper-collision tree (that same
+// name, reached as a /dev/mapper source over a DIFFERENT disk, which is the second
+// independent look's finding: the two namespaces must stay apart or the root gets
+// measured on the disk it is not on), the named-md tree (an array whose NAME is the
+// name its /dev/md/<name> path prints, which must land on the array and never on a
+// member disk), the net tree (rbd, drbd, AoE and an nbd a ceph client named after
+// its monitor) and the mapper-spaced tree (a dm volume named with a space in it,
+// which only pairs output can carry).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -203,35 +208,44 @@ test("MemoryMonitor.qml runs the drive reads through those argvs and the same cy
 // ---------------------------------------------------------------------------
 
 test("parseRootSource names the device behind /, and strips what findmnt adds", () => {
-  same(Quattro.parseRootSource(RIG_SOURCE), { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/@]" });
+  // The namespace travels with the name: a plain /dev/<name> is the kernel's, and
+  // anything deeper under /dev/ is a name someone wrote. rootDriveOf answers the two
+  // against different lsblk columns, so which one a source is cannot be lost here.
+  same(Quattro.parseRootSource(RIG_SOURCE),
+    { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/@]", via: "kname" });
   same(Quattro.parseRootSource(fixture("root-source-lvm.txt")),
-    { name: "vg--root", shown: "/dev/mapper/vg--root" });
+    { name: "vg--root", shown: "/dev/mapper/vg--root", via: "name" });
   same(Quattro.parseRootSource(fixture("root-source-crypt.txt")),
-    { name: "cryptroot", shown: "/dev/mapper/cryptroot" });
-  same(Quattro.parseRootSource(fixture("root-source-raid.txt")), { name: "md127", shown: "/dev/md127" });
-  same(Quattro.parseRootSource(fixture("root-source-virtio.txt")), { name: "vda3", shown: "/dev/vda3" });
-  same(Quattro.parseRootSource("/dev/sda2[/home]\n"), { name: "sda2", shown: "/dev/sda2[/home]" });
+    { name: "cryptroot", shown: "/dev/mapper/cryptroot", via: "name" });
+  same(Quattro.parseRootSource(fixture("root-source-raid.txt")),
+    { name: "md127", shown: "/dev/md127", via: "kname" });
+  same(Quattro.parseRootSource(fixture("root-source-virtio.txt")),
+    { name: "vda3", shown: "/dev/vda3", via: "kname" });
+  same(Quattro.parseRootSource("/dev/sda2[/home]\n"),
+    { name: "sda2", shown: "/dev/sda2[/home]", via: "kname" });
   // tmpfs, proc, an overlay, a squashfs image, a FUSE mount, a remote mount: the
   // read answered and names no block device, which is a different fact from the
   // read failing. No drive, and therefore no drive code.
-  same(Quattro.parseRootSource(fixture("root-source-tmpfs.txt")), { name: null, shown: null });
-  same(Quattro.parseRootSource("proc\n"), { name: null, shown: null });
-  same(Quattro.parseRootSource("overlay\n"), { name: null, shown: null });
-  same(Quattro.parseRootSource("squashfs on / type squashfs (ro,relatime)\n"), { name: null, shown: null });
-  same(Quattro.parseRootSource("jason@host:/mnt/remote\n"), { name: null, shown: null });
-  same(Quattro.parseRootSource("//fileserver/share\n"), { name: null, shown: null });
+  same(Quattro.parseRootSource(fixture("root-source-tmpfs.txt")), { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("proc\n"), { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("overlay\n"), { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("squashfs on / type squashfs (ro,relatime)\n"),
+    { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("jason@host:/mnt/remote\n"), { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("//fileserver/share\n"), { name: null, shown: null, via: null });
   // findmnt prints a FUSE mount's SOURCE as /dev/fuse. It is the FUSE character
   // device, never a drive, and a fuse mount is exactly the wait this code must
   // not blame a root drive for.
-  same(Quattro.parseRootSource("/dev/fuse\n"), { name: null, shown: null });
-  assert.equal(Quattro.rootDriveOf("fuse", Quattro.parseBlockTree(RIG_TREE)), null);
+  same(Quattro.parseRootSource("/dev/fuse\n"), { name: null, shown: null, via: null });
+  assert.equal(Quattro.rootDriveOf("fuse", Quattro.parseBlockTree(RIG_TREE), "kname"), null);
   assert.equal(Quattro.parseRootSource(""), null, "an empty answer is a failed read");
   assert.equal(Quattro.parseRootSource(null), null);
   assert.equal(Quattro.parseRootSource("\n\n"), null);
-  // A by-uuid source is a link whose last component looks like a device name:
-  // the name is legal, and it is the walk that says there is no drive behind it.
+  // A by-uuid source is a link whose last component looks like a device name: the
+  // name is legal, it arrived through a name path, and it is the walk that says
+  // there is no drive behind it.
   same(Quattro.parseRootSource(fixture("root-source-by-uuid.txt")),
-    { name: "1E0C-B39E", shown: "/dev/disk/by-uuid/1E0C-B39E" });
+    { name: "1E0C-B39E", shown: "/dev/disk/by-uuid/1E0C-B39E", via: "name" });
 });
 
 test("a mount source cannot write its own name into the drive name", () => {
@@ -241,20 +255,24 @@ test("a mount source cannot write its own name into the drive name", () => {
   // of the answer. findmnt hex-escapes what is not printable ASCII, which is
   // how a spaced subvol name arrives as one token.
   same(Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt")),
-    { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/data\\x20sub;rm\\x20-rf\\x20/]" });
-  const drive = Quattro.rootDriveOf(
-    Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt")).name,
-    Quattro.parseBlockTree(RIG_TREE));
+    { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/data\\x20sub;rm\\x20-rf\\x20/]", via: "kname" });
+  const hostileParse = Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt"));
+  const drive = Quattro.rootDriveOf(hostileParse.name,
+    Quattro.parseBlockTree(RIG_TREE), hostileParse.via);
   same(drive, { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
   // A source that reads like a command names no device at all.
-  same(Quattro.parseRootSource(fixture("root-source-hostile-name.txt")), { name: null, shown: null });
-  same(Quattro.parseRootSource("/dev/$(`id`)\n"), { name: null, shown: null });
-  same(Quattro.parseRootSource("/run/media/jason/My Drive\n"), { name: null, shown: null });
-  assert.equal(Quattro.blockDeviceNameOf("/dev/../evil"), "evil");
+  same(Quattro.parseRootSource(fixture("root-source-hostile-name.txt")),
+    { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("/dev/$(`id`)\n"), { name: null, shown: null, via: null });
+  same(Quattro.parseRootSource("/run/media/jason/My Drive\n"), { name: null, shown: null, via: null });
+  same(Quattro.blockDeviceNameOf("/dev/../evil"), { name: "evil", via: "name" },
+    "a path that doubles back is still a name path");
   assert.equal(Quattro.blockDeviceNameOf("/dev/"), null);
   assert.equal(Quattro.blockDeviceNameOf("/dev/$(reboot)"), null);
   assert.equal(Quattro.blockDeviceNameOf("/dev/;rm -rf /"), null);
   assert.equal(Quattro.blockDeviceNameOf(""), null);
+  same(Quattro.blockDeviceNameOf("/dev/sdb"), { name: "sdb", via: "kname" });
+  same(Quattro.blockDeviceNameOf("/dev/mapper/cryptroot"), { name: "cryptroot", via: "name" });
   for (const hostile of ["nvme2n1; reboot", "-exec", "a b", "x`id`", "n\name", "nvme2n1|ls",
     "a".repeat(49), "<script>", "..", ".", "/dev/sda", "nvme2n1[/@]"]) {
     assert.equal(Quattro.isBlockDeviceName(hostile), false,
@@ -305,21 +323,24 @@ test("parseBlockTree reads the device table, and skips rows that are not devices
 
 test("rootDriveOf walks the parent chain to the whole drive, and stops at one", () => {
   const tree = (name) => Quattro.parseBlockTree(fixture(name));
+  // Every call says which namespace the source came from, because that is which
+  // lsblk column the source may be answered by: "kname" for a plain /dev/<name>,
+  // "name" for a /dev/mapper/<name>, /dev/md/<name> or by-uuid path.
   // The rig: a btrfs subvolume mount on a partition on a whole disk.
-  same(Quattro.rootDriveOf("nvme2n1p2", tree("lsblk-tree-rig.txt")),
+  same(Quattro.rootDriveOf("nvme2n1p2", tree("lsblk-tree-rig.txt"), "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
   // A whole disk mounted directly is its own drive.
-  same(Quattro.rootDriveOf("nvme2n1", tree("lsblk-tree-rig.txt")),
+  same(Quattro.rootDriveOf("nvme2n1", tree("lsblk-tree-rig.txt"), "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 0 });
   // LVM: the mapper name to the dm row, to the container partition, to the disk.
-  same(Quattro.rootDriveOf("vg--root", tree("lsblk-tree-lvm.txt")),
+  same(Quattro.rootDriveOf("vg--root", tree("lsblk-tree-lvm.txt"), "name"),
     { device: "sda", name: "sda", type: "disk", hops: 2 });
-  same(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-lvm.txt")),
+  same(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-lvm.txt"), "kname"),
     { device: "sda", name: "sda", type: "disk", hops: 2 });
   // LUKS: the mapped name, the crypt row, the container partition, the disk.
-  same(Quattro.rootDriveOf("cryptroot", tree("lsblk-tree-crypt.txt")),
+  same(Quattro.rootDriveOf("cryptroot", tree("lsblk-tree-crypt.txt"), "name"),
     { device: "nvme0n1", name: "nvme0n1", type: "disk", hops: 2 });
-  same(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-crypt.txt")),
+  same(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-crypt.txt"), "kname"),
     { device: "nvme0n1", name: "nvme0n1", type: "disk", hops: 2 });
   // An array that IS the drive keeps its own name: lsblk types the md row by
   // its personality (md/level, lowercased) and points its PKNAME at one of the
@@ -327,55 +348,59 @@ test("rootDriveOf walks the parent chain to the whole drive, and stops at one", 
   // climb to an arbitrary member disk. A partition on the array resolves to
   // the array, and a member partition resolves to the physical disk it was
   // built from.
-  same(Quattro.rootDriveOf("md127", tree("lsblk-tree-raid.txt")),
+  same(Quattro.rootDriveOf("md127", tree("lsblk-tree-raid.txt"), "kname"),
     { device: "md127", name: "md127", type: "raid1", hops: 0 });
-  same(Quattro.rootDriveOf("md127p1", tree("lsblk-tree-raid.txt")),
+  same(Quattro.rootDriveOf("md127p1", tree("lsblk-tree-raid.txt"), "kname"),
     { device: "md127", name: "md127", type: "raid1", hops: 1 });
-  same(Quattro.rootDriveOf("nvme0n1p1", tree("lsblk-tree-raid.txt")),
+  same(Quattro.rootDriveOf("nvme0n1p1", tree("lsblk-tree-raid.txt"), "kname"),
     { device: "nvme0n1", name: "nvme0n1", type: "disk", hops: 1 });
   // A VM's virtio root is still that machine's drive.
-  same(Quattro.rootDriveOf("vda3", tree("lsblk-tree-virtio.txt")),
+  same(Quattro.rootDriveOf("vda3", tree("lsblk-tree-virtio.txt"), "kname"),
     { device: "vda", name: "vda", type: "disk", hops: 1 });
   // No chain, no drive: a loop-backed image, zram, a network block device, an
   // optical drive. lsblk calls zram0 and nbd0 TYPE disk and neither is physical
   // media, so neither may wear a code that says a root drive stalled.
-  assert.equal(Quattro.rootDriveOf("loop0", tree("lsblk-tree-loop.txt")), null);
-  assert.equal(Quattro.rootDriveOf("dm-1", tree("lsblk-tree-loop.txt")), null);
-  assert.equal(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-loop.txt")), null);
-  assert.equal(Quattro.rootDriveOf("zram0", tree("lsblk-tree-loop.txt")), null);
-  assert.equal(Quattro.rootDriveOf("zram0", tree("lsblk-tree-virtio.txt")), null);
-  assert.equal(Quattro.rootDriveOf("sr0", tree("lsblk-tree-loop.txt")), null);
-  assert.equal(Quattro.rootDriveOf("nbd0", tree("lsblk-tree-nbd.txt")), null);
-  assert.equal(Quattro.rootDriveOf("nbd0p1", tree("lsblk-tree-nbd.txt")), null);
+  assert.equal(Quattro.rootDriveOf("loop0", tree("lsblk-tree-loop.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("dm-1", tree("lsblk-tree-loop.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-loop.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("zram0", tree("lsblk-tree-loop.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("zram0", tree("lsblk-tree-virtio.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("sr0", tree("lsblk-tree-loop.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("nbd0", tree("lsblk-tree-nbd.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("nbd0p1", tree("lsblk-tree-nbd.txt"), "kname"), null);
   // A source the table does not name, a self-parenting row, a cycle, a chain
   // deeper than the cap and an empty table all name no drive.
-  assert.equal(Quattro.rootDriveOf("1E0C-B39E", tree("lsblk-tree-rig.txt")), null);
-  assert.equal(Quattro.rootDriveOf("sda9", tree("lsblk-tree-rig.txt")), null);
-  assert.equal(Quattro.rootDriveOf("nvme2n1p2", []), null);
-  assert.equal(Quattro.rootDriveOf(null, tree("lsblk-tree-rig.txt")), null);
-  assert.equal(Quattro.rootDriveOf("nvme2n1p2", null), null);
-  assert.equal(Quattro.rootDriveOf("dm-9", Quattro.parseBlockTree("dm-9 dm-9 lvm dm-9\n")), null);
-  assert.equal(Quattro.rootDriveOf("dm-1", Quattro.parseBlockTree("dm-1 a lvm dm-2\ndm-2 b lvm dm-1\n")), null);
+  assert.equal(Quattro.rootDriveOf("1E0C-B39E", tree("lsblk-tree-rig.txt"), "name"), null,
+    "a by-uuid link names no volume");
+  assert.equal(Quattro.rootDriveOf("sda9", tree("lsblk-tree-rig.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("nvme2n1p2", [], "kname"), null);
+  assert.equal(Quattro.rootDriveOf(null, tree("lsblk-tree-rig.txt"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("nvme2n1p2", null, "kname"), null);
+  assert.equal(Quattro.rootDriveOf("dm-9", Quattro.parseBlockTree("dm-9 dm-9 lvm dm-9\n"), "kname"), null);
+  assert.equal(Quattro.rootDriveOf("dm-1", Quattro.parseBlockTree("dm-1 a lvm dm-2\ndm-2 b lvm dm-1\n"), "kname"), null);
   let deep = "sdz sdz disk \n";
   let parent = "sdz";
   for (let i = 0; i < 12; i++) {
     deep = `dm-${i} layer${i} lvm ${parent}\n` + deep;
     parent = `dm-${i}`;
   }
-  assert.equal(Quattro.rootDriveOf("dm-11", Quattro.parseBlockTree(deep)), null,
+  assert.equal(Quattro.rootDriveOf("dm-11", Quattro.parseBlockTree(deep), "kname"), null,
     "a chain longer than the cap names no drive");
-  assert.equal(Quattro.rootDriveOf("dm-4", Quattro.parseBlockTree("dm-4 dm-4 lvm loop5\nloop5 loop5 disk \n")), null,
+  assert.equal(Quattro.rootDriveOf("dm-4", Quattro.parseBlockTree("dm-4 dm-4 lvm loop5\nloop5 loop5 disk \n"), "kname"), null,
     "a drive-typed row that names a pseudo device ends the walk as unknown");
-  // The NAME column is how a mount source finds its row, and it never becomes
-  // the name the code reports: that is always the kernel's own KNAME. A human
-  // name (an md array's, an LVM volume's) can point at a row, and a name that
+  // The NAME namespace is how a mapper or array source finds its row, and it never
+  // becomes the name the code reports: that is always the kernel's own KNAME. A
+  // human name (an md array's, an LVM volume's) can point at a row, and a name that
   // imitates a real disk in a row that is not one resolves to no drive.
-  same(Quattro.rootDriveOf("data--raid", Quattro.parseBlockTree("md127 data--raid raid1 \n")),
+  same(Quattro.rootDriveOf("data--raid", Quattro.parseBlockTree("md127 data--raid raid1 \n"), "name"),
     { device: "md127", name: "data--raid", type: "raid1", hops: 0 });
   // A human name that imitates a real disk in a row that is not one resolves to
-  // no drive; the same name on a row that IS the disk resolves to it.
-  assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n")), null);
-  same(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("nvme2n1 nvme2n1 disk \n")),
+  // no drive; the same name asked as a kernel name, on a row that IS the disk,
+  // resolves to it.
+  assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n"), "name"), null);
+  assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n"), "kname"), null,
+    "a row whose NAME is nvme2n1 is not a kernel name nvme2n1");
+  same(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("nvme2n1 nvme2n1 disk \n"), "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 0 });
 });
 
@@ -392,12 +417,16 @@ test("a row's human NAME never shadows another row's kernel KNAME", () => {
   // the LABEL's chain onto another disk entirely - here /dev/nvme2n1p2 resolving to
   // sda, on a disk this machine's root is not on at all.
   const tree = Quattro.parseBlockTree(fixture("lsblk-tree-name-shadow.txt"));
-  same(Quattro.rootDriveOf("nvme2n1p2", tree),
+  same(Quattro.rootDriveOf("nvme2n1p2", tree, "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
-  // The imposter row is still itself when its own KNAME is asked for, and it still
-  // honest: it walks to the disk its own parent sits on.
-  same(Quattro.rootDriveOf("dm-7", tree),
+  // The imposter row is still itself when its own KNAME is asked for, and it is
+  // honest: it walks to the disk its own parent sits on. Its NAME namespace does the
+  // same walk, and that is the answer a /dev/mapper/nvme2n1p2 root must get.
+  same(Quattro.rootDriveOf("dm-7", tree, "kname"),
     { device: "sda", name: "sda", type: "disk", hops: 2 });
+  same(Quattro.rootDriveOf("nvme2n1p2", tree, "name"),
+    { device: "sda", name: "sda", type: "disk", hops: 2 },
+    "the volume labelled nvme2n1p2 is answered in the name namespace, on its own disk");
   // The other shape of the same trap: the label owns the name of the whole disk the
   // volume's own parent chain climbs through. A root mounted directly on /dev/sdb
   // is that disk, not a cycle and not a walk into the volume that imitated it.
@@ -406,7 +435,7 @@ test("a row's human NAME never shadows another row's kernel KNAME", () => {
     'KNAME="sdb1" NAME="sdb1" TYPE="part" PKNAME="sdb"',
     'KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""',
   ].join("\n"));
-  same(Quattro.rootDriveOf("sdb", shadow2),
+  same(Quattro.rootDriveOf("sdb", shadow2, "kname"),
     { device: "sdb", name: "sdb", type: "disk", hops: 0 });
   // A volume may be named after something Object.prototype already answers for.
   // The index is built with no inherited keys, so __proto__ is a volume name and a
@@ -415,19 +444,121 @@ test("a row's human NAME never shadows another row's kernel KNAME", () => {
     'KNAME="dm-4" NAME="__proto__" TYPE="crypt" PKNAME="nvme2n1p2"',
     fixture("lsblk-tree-rig.txt"),
   ].join("\n"));
-  same(Quattro.rootDriveOf("__proto__", proto),
+  same(Quattro.rootDriveOf("__proto__", proto, "name"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 2 });
-  same(Quattro.rootDriveOf("nvme2n1p2", proto),
+  same(Quattro.rootDriveOf("nvme2n1p2", proto, "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
   for (const inherited of ["toString", "constructor", "hasOwnProperty", "valueOf"]) {
-    assert.equal(Quattro.rootDriveOf(inherited, proto), null,
+    assert.equal(Quattro.rootDriveOf(inherited, proto, "name"), null,
       `${inherited} is an inherited answer, not a device row`);
+    assert.equal(Quattro.rootDriveOf(inherited, proto, "kname"), null,
+      `${inherited} is an inherited answer, not a kernel name`);
   }
   // And end to end: the root the rig actually has is measured as the rig's own
   // drive even with an imposter row listed above it.
   const w = widget({ tree: fixture("lsblk-tree-name-shadow.txt") + fixture("lsblk-tree-rig.txt") });
   const sample = w.sample(0, 0);
   assert.equal(sample.device, "nvme2n1", "the shadow row never names the root drive");
+});
+
+// The mirror of that trap, and the defect a second independent look found on the
+// head that fixed it: the SAME string reached through two different namespaces.
+// findmnt prints a kernel device as /dev/<kname> and a device-mapper or named md
+// volume as /dev/mapper/<name> or /dev/md/<name>. Keep which one it was and the
+// two questions have two different answers; drop it and both collapse into the
+// one string, and a volume labelled with a real partition's kernel name answers
+// for that partition. Here the root is a LUKS volume named nvme2n1p2 sitting on
+// sda2, the machine also owns an unrelated nvme2n1 with a real nvme2n1p2, and the
+// wrong answer measures the wrong disk's busy time.
+test("a mapper root named after another disk's kernel name stays on its own disk", () => {
+  const tree = Quattro.parseBlockTree(fixture("lsblk-tree-mapper-collision.txt"));
+  // The two namespaces are named in the kernel rather than spelled out at each call
+  // site, so the words are pinned: a rename that reached one side only would read as
+  // a namespace that answers to nothing, and every root would go unknown.
+  assert.equal(Quattro.ROOT_MATCH_BY_KNAME, "kname");
+  assert.equal(Quattro.ROOT_MATCH_BY_NAME, "name");
+  // The parse reports which namespace the source came from, because that is what
+  // decides which lsblk column the source may be answered by.
+  same(Quattro.parseRootSource(fixture("root-source-mapper-collision.txt")),
+    { name: "nvme2n1p2", shown: "/dev/mapper/nvme2n1p2", via: "name" });
+  same(Quattro.parseRootSource(RIG_SOURCE),
+    { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/@]", via: "kname" });
+  same(Quattro.parseRootSource(fixture("root-source-mapper-spaced.txt")),
+    { name: "my disk", shown: "/dev/mapper/my\\x20disk", via: "name" });
+  same(Quattro.parseRootSource(fixture("root-source-by-uuid.txt")),
+    { name: "1E0C-B39E", shown: "/dev/disk/by-uuid/1E0C-B39E", via: "name" });
+  // The volume is answered by the row whose NAME is that label, and walks to the
+  // disk under its own chain: sda2 over sda.
+  same(Quattro.rootDriveOf("nvme2n1p2", tree, "name"),
+    { device: "sda", name: "sda", type: "disk", hops: 2 });
+  // The kernel path in the same table is answered by the row whose KNAME is that,
+  // and stays on the disk its own partition sits on.
+  same(Quattro.rootDriveOf("nvme2n1p2", tree, "kname"),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
+  // Neither namespace borrows the other one's answer, because a borrowed answer is
+  // a named disk the root is not on. A name path that matches no volume name is
+  // unresolved even when a disk happens to be called sdb, and a bare /dev/<name>
+  // that matches no kernel device is unresolved even when a volume is labelled
+  // with it.
+  const sdbTree = Quattro.parseBlockTree([
+    'KNAME="dm-3" NAME="cryptroot" TYPE="crypt" PKNAME="sdb1"',
+    'KNAME="sdb1" NAME="sdb1" TYPE="part" PKNAME="sdb"',
+    'KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""',
+  ].join("\n"));
+  assert.equal(Quattro.rootDriveOf("sdb", sdbTree, "name"), null,
+    "/dev/mapper/sdb names no volume, and the disk called sdb is not its answer");
+  assert.equal(Quattro.rootDriveOf("cryptroot", sdbTree, "kname"), null,
+    "/dev/cryptroot is no kernel device, and a volume label is not its answer");
+  same(Quattro.rootDriveOf("sdb", sdbTree, "kname"),
+    { device: "sdb", name: "sdb", type: "disk", hops: 0 });
+  // A call that does not say which namespace it came from asks the strict question:
+  // its own kernel row or nothing. The default is the safe side, not a name lookup -
+  // an unmarked source may degrade to the unknown row, it may not borrow.
+  assert.equal(Quattro.rootDriveOf("cryptroot", sdbTree), null,
+    "no namespace given, so no volume label is consulted");
+  same(Quattro.rootDriveOf("nvme2n1p2", tree),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 },
+    "no namespace given, so only the kernel row answers, and the imposter label never does");
+  assert.equal(Quattro.rootDriveOf("cryptroot", sdbTree, "Kernel"), null,
+    "a namespace token that is not the one the kernel names never opens the label index");
+  same(Quattro.rootDriveOf("nvme2n1p2", tree, Quattro.ROOT_MATCH_BY_KNAME),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
+  // The other namespace a human name arrives through: a named md array printed as
+  // /dev/md/<name>. The array is the drive, and the answer is never a member disk.
+  const md = Quattro.parseBlockTree(fixture("lsblk-tree-md-named.txt"));
+  same(Quattro.parseRootSource(fixture("root-source-md-named.txt")),
+    { name: "data--raid", shown: "/dev/md/data--raid", via: "name" });
+  same(Quattro.rootDriveOf("data--raid", md, "name"),
+    { device: "md127", name: "data--raid", type: "raid1", hops: 0 });
+  same(Quattro.rootDriveOf("md127", md, "kname"),
+    { device: "md127", name: "data--raid", type: "raid1", hops: 0 });
+  // End to end, which is the whole point of the code: the drive measured is the
+  // drive the root is on. The volume's own disk is pegged here and the unrelated
+  // nvme2n1 is idle, so the row names sda and no other disk.
+  const collision = { source: fixture("root-source-mapper-collision.txt"),
+    tree: fixture("lsblk-tree-mapper-collision.txt") };
+  const onItsOwnDisk = widget(Object.assign({ device: "sda" }, collision));
+  const base = onItsOwnDisk.sample(0, 0);
+  assert.equal(base.resolved, true);
+  assert.equal(base.device, "sda", "a mapper root is measured on the disk under its own volume");
+  assert.equal(base.reason, "not-sampled-yet");
+  onItsOwnDisk.poll(1300, POLL_MS, 12.6);
+  const lit = onItsOwnDisk.poll(1300, POLL_MS, 12.6);
+  assert.equal(lit.entry.issue, "Root drive sda stalls: 65.0% busy, IO pressure 12.6 held 2 polls.");
+  assert.equal(lit.entry.alert.detail.device, "sda");
+  assert.equal(lit.entry.alert.detail.source, "/dev/mapper/nvme2n1p2");
+  // And the report's other half: the unrelated disk being pegged while the volume's
+  // own disk idles is not this root's stall, even with the machine's pressure score
+  // far over its red bar. Before the fix this was the same wrong-drive naming, in
+  // the shape of a red.
+  const otherDisk = widget(Object.assign({ device: "nvme2n1" }, collision));
+  otherDisk.sample(0, 0);
+  otherDisk.poll(1990, POLL_MS, 45.0);
+  const quietRoot = otherDisk.poll(1990, POLL_MS, 45.0);
+  assert.equal(otherDisk.drive.device, "sda");
+  assert.equal(otherDisk.drive.busyPct, 0, "the volume's own disk was idle the whole window");
+  assert.equal(quietRoot.entry, null,
+    "another disk's busy time is not this root's drive half, and raises no code");
 });
 
 test("a network or mirrored block device is not a physical root drive", () => {
@@ -444,11 +575,11 @@ test("a network or mirrored block device is not a physical root drive", () => {
   }
   const tree = Quattro.parseBlockTree(fixture("lsblk-tree-net.txt"));
   for (const name of ["rbd0", "rbd0p1", "drbd0", "drbd0p1", "aoe0", "nbd1"]) {
-    assert.equal(Quattro.rootDriveOf(name, tree), null, `${name} names no physical drive`);
+    assert.equal(Quattro.rootDriveOf(name, tree, "kname"), null, `${name} names no physical drive`);
   }
   // The deny-list is about the device, not about the table: a real drive in the same
   // capture still resolves.
-  same(Quattro.rootDriveOf("nvme2n1p2", tree),
+  same(Quattro.rootDriveOf("nvme2n1p2", tree, "kname"),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
   // End to end: an rbd or drbd root, machine IO pressure far over the machine's own
   // red bar, and the drive half never corroborates it. Nothing fires and the row
@@ -476,21 +607,22 @@ test("a device-mapper name findmnt escaped is still the root drive", () => {
   // the name is not a legal device name, the source is reported as a root that is not
   // on a physical drive at all, and the drive behind it is never measured.
   same(Quattro.parseRootSource(fixture("root-source-mapper-spaced.txt")),
-    { name: "my disk", shown: "/dev/mapper/my\\x20disk" });
+    { name: "my disk", shown: "/dev/mapper/my\\x20disk", via: "name" },
+    "an escaped mapper name is a name-path source");
   // A non-ASCII name arrives as a run of escaped bytes and decodes as one run, the
   // way mount-monitor's unescapeFindmnt reads every column it splits.
   same(Quattro.parseRootSource("/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid\n"),
-    { name: "亜舟 raid", shown: "/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid" });
+    { name: "亜舟 raid", shown: "/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid", via: "name" });
   // The escaped form is what the record keeps, so the diagnosis shows what findmnt
   // printed rather than a string this file invented. Undoing the escape first is
   // also what lets the validator see the character the escape was hiding: an
   // escaped dollar sign is a dollar sign, and names no drive.
   const rows = Quattro.parseBlockTree(fixture("lsblk-tree-mapper-spaced.txt"));
-  same(Quattro.rootDriveOf("my disk", rows),
+  same(Quattro.rootDriveOf("my disk", rows, "name"),
     { device: "sda", name: "sda", type: "disk", hops: 2 });
-  same(Quattro.parseRootSource("/dev/mapper/x\\x24(id)\n"), { name: null, shown: null });
+  same(Quattro.parseRootSource("/dev/mapper/x\\x24(id)\n"), { name: null, shown: null, via: null });
   same(Quattro.parseRootSource("/dev/mapper/real\\x20volume\\x20name\n"),
-    { name: "real volume name", shown: "/dev/mapper/real\\x20volume\\x20name" });
+    { name: "real volume name", shown: "/dev/mapper/real\\x20volume\\x20name", via: "name" });
   // End to end on the real chain: the drive behind the escaped name is resolved,
   // measured, and named.
   const w = widget({ source: fixture("root-source-mapper-spaced.txt"),
@@ -1172,7 +1304,7 @@ test("live: / sits on one named physical drive, and that drive's own busy time i
     done();
     return;
   }
-  const drive = Quattro.rootDriveOf(source.name, tree);
+  const drive = Quattro.rootDriveOf(source.name, tree, source.via);
   if (drive === null) {
     // A machine whose root is a loop image or a pseudo device is honest about
     // it (the code renders the unknown row), and this check has no drive to name.

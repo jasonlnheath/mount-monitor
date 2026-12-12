@@ -300,12 +300,20 @@ calibrated curves, codes watch discrete faults):
   drive it sits on — a whole disk, or an md array, which is itself the drive —
   so a partition, an LVM or LUKS mapper or a crypt container all end at one
   drive, `nvme2n1` on the rig, and an md root stops at the array, never a
-  member disk. Rows are matched on `KNAME`, the kernel's own name and the name
-  `/proc/diskstats` answers to. `NAME` is what a human calls an LVM volume, an md
-  array or a LUKS volume, whoever formatted the volume wrote it, and it is a way
-  into the table and nothing more: it never becomes the reported drive and never
-  takes a key another row's `KNAME` already owns, because a volume labelled
-  `nvme2n1p2` would otherwise move this machine's root onto a disk it is not on.
+  member disk. Rows are matched in two namespaces, because `findmnt` says which
+  namespace its source came from: a plain `/dev/<name>` is the kernel's own name and
+  is answered only by a row's `KNAME`, which is also the name `/proc/diskstats`
+  answers to, while a deeper path under `/dev/` — a device-mapper volume's
+  `/dev/mapper/<name>`, a named md array's `/dev/md/<name>`, an LVM `<vg>/<lv>`, a
+  `/dev/disk/by-uuid/…` link — is a name someone wrote and is answered only by that
+  name, lsblk's `NAME`. `NAME` is what whoever formatted a volume chose to call it,
+  and the two namespaces are indexed apart so neither borrows the other's answer: a
+  volume labelled `nvme2n1p2` reached through `/dev/mapper/` walks to the disk under
+  its own volume, a root mounted on the real `/dev/nvme2n1p2` stays on the disk its
+  own partition sits on, and a name that matches nothing in its own namespace stays
+  unresolved rather than naming a disk the root is not on. The name reported,
+  displayed and looked up in `/proc/diskstats` is always a validated `KNAME`; a
+  `NAME` match is a bounded way into the table and nothing more.
   `findmnt`'s hex escapes are undone before a source is used, so
   `/dev/mapper/my\x20disk` is the volume `my disk` and reaches the disk under it.
   A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
@@ -642,7 +650,10 @@ drive — the array itself for md, never a member disk — and the refusals
 (loop-backed root images, `zram0`, NBD, `rbd`, `drbd`, AoE, optical drives,
 ram devices, a `/dev/fuse` mount, a tmpfs or remote root, a name a hostile
 subvolume tried to write, a volume whose human `NAME` is another row's kernel
-`KNAME`), a mapper volume whose name `findmnt` escaped
+`KNAME`, and the two namespaces kept apart — `/dev/mapper/nvme2n1p2` over one
+disk answered by its volume row while `/dev/nvme2n1p2` on another stays on its
+own disk, a named md array reached through `/dev/md/<name>` answered by the
+array and never a member), a mapper volume whose name `findmnt` escaped
 (`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), the
 both-halves corroboration matrix (pressure alone
 raises nothing, a pegged drive alone raises nothing, the milder half sets the

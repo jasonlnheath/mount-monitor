@@ -1465,6 +1465,18 @@ var BLOCK_PSEUDO_PREFIXES = ["loop", "zram", "ram", "brd", "ftl", "fd", "nbd", "
 // device, never a drive, and a fuse mount is exactly the remote-style wait this
 // code must not blame a physical root drive for.
 var NOT_DRIVE_SOURCE_NAMES = ["fuse"];
+// The mount table says which NAMESPACE a source came from, and the two namespaces
+// are not interchangeable. A plain /dev/<name> is the kernel's own name and may be
+// answered only by a row's KNAME; a deeper path under /dev/ is a name someone wrote
+// - a device-mapper volume's /dev/mapper/<name>, a named md array's /dev/md/<name>,
+// an LVM <vg>/<lv>, a /dev/disk/by-uuid link - and may be answered only by that
+// name. Keep them apart and the two questions have two answers. Drop the namespace
+// and /dev/mapper/nvme2n1p2 (a volume labelled with another disk's partition name,
+// over sda) and /dev/nvme2n1p2 (that partition, on nvme2n1) collapse into the one
+// string "nvme2n1p2", and a root sitting on the volume gets measured on a disk it
+// is nowhere near.
+var ROOT_MATCH_BY_KNAME = "kname";
+var ROOT_MATCH_BY_NAME = "name";
 
 // BAR restart recency: a quickshell younger than this window that did not
 // start with the session is a recent restart. A process started within
@@ -1747,26 +1759,34 @@ function isLookupLabel(value) {
 
 // findmnt prints a block device's SOURCE as a path under /dev/ (a subvolume
 // mount adds the subvolume in brackets: /dev/nvme2n1p2[/@]; LVM and LUKS come
-// through /dev/mapper/; an md array is /dev/md127). Anything else in that column
-// names no drive: tmpfs, proc, an overlay, a squashfs image, a FUSE mount,
-// sshfs's host:/path, an rclone remote, a loop image file. The device name is the
-// last path component with the suffix stripped, the same strip mount-monitor's
-// deviceOf makes, taken out of the escaped form findmnt printed and then
-// validated: a strict kernel name when it is one, otherwise a lookup label, and
-// a by-id link or a hostile source that is neither names no drive at all.
+// through /dev/mapper/; a named md array is /dev/md127 or /dev/md/<name>). Anything
+// else in that column names no drive: tmpfs, proc, an overlay, a squashfs image, a
+// FUSE mount, sshfs's host:/path, an rclone remote, a loop image file. The device
+// name is the last path component with the suffix stripped, the same strip
+// mount-monitor's deviceOf makes, taken out of the escaped form findmnt printed and
+// then validated: a strict kernel name when it is one, otherwise a lookup label, and
+// a by-id link or a hostile source that is neither names no drive at all. Which
+// namespace it came from travels with it: one component under /dev/ is the kernel's
+// name, anything deeper is a name path, and rootDriveOf answers each against its own
+// lsblk column.
 function blockDeviceNameOf(value) {
   const decoded = sanitizePath(unescapeFindmnt(value));
   const raw = decoded.split("[")[0].trim();
   if (raw.indexOf("/dev/") !== 0) return null;
-  const base = raw.lastIndexOf("/") >= 0 ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
-  if (isBlockDeviceName(base)) return base;
-  return isLookupLabel(base) ? base : null;
+  const rest = raw.slice("/dev/".length);
+  if (rest.length === 0) return null;
+  const base = rest.lastIndexOf("/") >= 0 ? rest.slice(rest.lastIndexOf("/") + 1) : rest;
+  const via = rest.indexOf("/") < 0 ? ROOT_MATCH_BY_KNAME : ROOT_MATCH_BY_NAME;
+  if (isBlockDeviceName(base)) return { name: base, via: via };
+  if (isLookupLabel(base)) return { name: base, via: via };
+  return null;
 }
 
 // `findmnt -n -o SOURCE /`: the first row that names a block device, plus the
-// source as it reads, for the diagnosis record. A row that names no device is
-// not a drive, and null here means the read answered and there is no drive
-// behind /, which is a different fact from the read failing.
+// source as it reads, for the diagnosis record, plus the namespace that source was
+// printed in. A row that names no device is not a drive, and null here means the
+// read answered and there is no drive behind /, which is a different fact from the
+// read failing.
 function parseRootSource(text) {
   const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
   let sawRow = false;
@@ -1774,11 +1794,11 @@ function parseRootSource(text) {
     const shown = line.trim();
     if (shown.length === 0) continue;
     sawRow = true;
-    const name = blockDeviceNameOf(shown);
-    if (name !== null && NOT_DRIVE_SOURCE_NAMES.indexOf(name) < 0)
-      return { name: name, shown: sanitizeText(shown, 96) };
+    const parsed = blockDeviceNameOf(shown);
+    if (parsed === null || NOT_DRIVE_SOURCE_NAMES.indexOf(parsed.name) >= 0) continue;
+    return { name: parsed.name, shown: sanitizeText(shown, 96), via: parsed.via };
   }
-  return sawRow ? { name: null, shown: null } : null;
+  return sawRow ? { name: null, shown: null, via: null } : null;
 }
 
 // `lsblk -P -o KNAME,NAME,TYPE,PKNAME`: the device table in pairs output, the
@@ -1844,19 +1864,23 @@ function parseBlockTree(text) {
 
 // The whole drive a mount source sits on, by walking up PKNAME to the first row
 // that IS a drive. A chain that ends without one (a loop-backed image), a chain
-// that loops back on itself, a source with no row, or a chain deeper than the
-// cap is null: no drive, and no drive code. A drive-shaped row with a
-// non-physical name (zram, nbd, rbd, drbd, aoe, a loop) is null too.
+// that loops back on itself, a source with no row, or a chain deeper than the cap
+// is null: no drive, and no drive code. A drive-shaped row with a non-physical name
+// (zram, nbd, rbd, drbd, aoe, a loop) is null too.
 //
 // The name the code reports is the row's KNAME, the name the kernel and
-// /proc/diskstats use, and the name a partition table or a LUKS header could
-// not have written. lsblk's NAME column is a human name - an LVM volume's, an md
-// array's, a LUKS volume's label - and is a way INTO the table only: it is
-// indexed after every KNAME has been indexed, and never takes a key another row's
-// KNAME already owns. A volume labelled with the name of a real partition is the
-// case that ordering decides, and the index is prototype-free for the same reason
-// a name can be written by whoever made the volume: it is built with no inherited
-// keys, so a volume called __proto__ indexes as a volume and nothing else.
+// /proc/diskstats use, and the name a partition table or a LUKS header could not
+// have written. lsblk's NAME column is a human name - an LVM volume's, an md
+// array's, a LUKS volume's label - and it is indexed in a namespace of its own,
+// apart from KNAME and never over it, because findmnt says which namespace a source
+// came from and `via` carries that here: a plain /dev/<name> is answered by KNAME
+// only, a /dev/mapper/<name>, /dev/md/<name> or <vg>/<lv> path by NAME only, and a
+// name that matches nothing in its own namespace stays unresolved rather than
+// borrowing the other namespace's disk. A volume labelled with the kernel name of a
+// real partition is the case that separation decides, in both directions. The
+// index is prototype-free for the same reason a name can be written by whoever made
+// the volume: it is built with no inherited keys, so a volume called __proto__
+// indexes as a volume and nothing else.
 function isPhysicalDriveName(value) {
   if (!isBlockDeviceName(value)) return false;
   const prefix = /^[a-z]+/.exec(value);
@@ -1872,24 +1896,32 @@ function isDriveType(type) {
       BLOCK_DRIVE_TYPES.indexOf(type) >= 0);
 }
 
-function rootDriveOf(sourceName, tree) {
+function rootDriveOf(sourceName, tree, via) {
   if (sourceName === null || sourceName === undefined) return null;
   if (!isLookupLabel(sourceName)) return null;
   const rows = tree === null || tree === undefined ? null : asList(tree);
   if (rows === null || rows.length === 0) return null;
-  const index = Object.create(null);
+  const byKname = Object.create(null);
+  const byName = Object.create(null);
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     if (!isBlockDeviceName(row.kname)) continue;
-    if (index[row.kname] === undefined) index[row.kname] = row;
+    if (byKname[row.kname] === undefined) byKname[row.kname] = row;
   }
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     if (!isBlockDeviceName(row.kname)) continue;
-    if (isLookupLabel(row.name) && row.name !== row.kname && index[row.name] === undefined)
-      index[row.name] = row;
+    // A NAME that is just the row's own kernel name is not a human label, and a
+    // name a human wrote is indexed here even when the same string is some other
+    // row's kernel name - the two namespaces are asked separately.
+    if (!isLookupLabel(row.name) || row.name === row.kname) continue;
+    if (byName[row.name] === undefined) byName[row.name] = row;
   }
-  let row = index[sourceName];
+  const asked = via === ROOT_MATCH_BY_NAME ? byName : byKname;
+  // An omitted or unknown namespace asks the strict question, the kernel's: a source
+  // that could have come from either is answered by its own kernel row or not at
+  // all, which degrades to the unknown row rather than to someone else's disk.
+  let row = asked[sourceName];
   if (row === undefined) return null;
   const seen = {};
   for (let hops = 0; hops <= BLOCK_PARENT_MAX_HOPS; hops++) {
@@ -1900,7 +1932,8 @@ function rootDriveOf(sourceName, tree) {
         ? { device: row.kname, name: row.name, type: row.type, hops: hops }
         : null;
     if (row.pkname === null || row.pkname === undefined || row.pkname === row.kname) return null;
-    const parent = index[row.pkname];
+    // PKNAME is a kernel name, so the walk up is always in the KNAME namespace.
+    const parent = byKname[row.pkname];
     if (parent === undefined) return null;
     row = parent;
   }
@@ -1965,7 +1998,11 @@ function rootDriveSample(sourceText, sourceOk, treeText, treeOk, statsText, stat
   // physical root drive to be busy, and that is said as itself.
   if (source.name === null) { out.reason = "no-block-device"; return out; }
   out.source = source.shown;
-  const drive = rootDriveOf(source.name, treeOk === true ? parseBlockTree(treeText) : null);
+  // The namespace findmnt printed the source in goes with it: a /dev/mapper volume
+  // is answered by its own volume row, a plain /dev device by its kernel row, and
+  // never by the other namespace's row.
+  const drive = rootDriveOf(source.name, treeOk === true ? parseBlockTree(treeText) : null,
+    source.via);
   if (drive === null) { out.reason = "device-unresolved"; return out; }
   // The name every later step uses is the kernel's own, the one /proc/diskstats
   // keys its row on and the one a partition table could not have written.
