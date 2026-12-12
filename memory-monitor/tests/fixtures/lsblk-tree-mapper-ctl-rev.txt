@@ -1,10 +1,12 @@
 # Shape-true stand-in for the fourth second look's machine: the root is on the
 # device-mapper volume whose name holds a control character - "a<TAB>b" on sdc,
-# written here as a literal tab inside the quoted NAME, because pairs output
-# quotes a value and keeps what is inside it - and another volume on the same
-# machine is named with a plain space, "a b", on sda. Building either volume
-# needs dmsetup, root and a disk, so these rows are shape-true, not measured.
-KNAME="dm-8" NAME="a	b" TYPE="crypt" PKNAME="sdc2"
+# printed the way pairs output really prints it, NAME="a\x09b", because
+# libsmartcols hex-escapes every control character inside the quotes it adds -
+# and another volume on the same machine is named with a plain space, "a b", on
+# sda, which pairs output quotes but leaves alone, a space being printable.
+# Building either volume needs dmsetup, root and a disk, so these rows are
+# shape-true, not measured.
+KNAME="dm-8" NAME="a\x09b" TYPE="crypt" PKNAME="sdc2"
 KNAME="sdc2" NAME="sdc2" TYPE="part" PKNAME="sdc"
 KNAME="sdc" NAME="sdc" TYPE="disk" PKNAME=""
 KNAME="dm-7" NAME="a b" TYPE="crypt" PKNAME="sda2"

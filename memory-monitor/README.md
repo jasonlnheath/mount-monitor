@@ -316,13 +316,17 @@ calibrated curves, codes watch discrete faults):
   `NAME` match is a bounded way into the table and nothing more.
   `findmnt`'s hex escapes are undone before a source is used, and the decoded
   name keeps its whitespace exactly — a name-namespace source is the key into
-  `lsblk`'s verbatim `NAME` column, and a run of spaces or a space at either
+  `lsblk`'s `NAME` column, whose quoted pairs values print the same `\xHH`
+  escapes and are undone by the same decoder, so a non-ASCII volume name is the
+  same string on both sides of the lookup. A run of spaces or a space at either
   end belongs to the volume's own name, never collapsed or trimmed into a
-  similar volume's. A name that holds a control character is left exactly as it
-  is and refused outright, because a tab softened into a space would land on a
-  volume genuinely named with a space in that place: such a root says its device
-  could not be resolved. So `/dev/mapper/my\x20disk` is the volume
-  `my disk` and reaches the disk under it.
+  similar volume's. A name that holds a control character inside it is left
+  exactly as it is and refused outright, because a tab softened into a space
+  would land on a volume genuinely named with a space in that place: such a root
+  says its device could not be resolved. Control characters that are only
+  leading or trailing whitespace survive validation instead and stay part of the
+  exact key — they match their own row or nothing, never a lookalike. So
+  `/dev/mapper/my\x20disk` is the volume `my disk` and reaches the disk under it.
   A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
   loop, `zram` or a ram device — is not physical media and gets no drive half at
   all: the row stays the honest unknown row that says the root drive could not be
@@ -650,7 +654,8 @@ check, and `qmllint` on the QML. `tests/disk-drive.test.mjs` is round 14's
 contract: the rig's own `findmnt`, `lsblk` and `/proc/diskstats` captures (an
 idle pair 3003 ms wide and a busy pair bracketing an `O_DIRECT` read of a real
 324 MB file, which is what proves which field of the row is the drive's own busy
-time - a whole disk is never less busy than any partition on it), the device
+time - the read moved that field by 77 ms and the queue-depth-scaled field
+beside it by 85 ms while every other disk in the capture stood still), the device
 table read in pairs output and the flat columns it still tolerates when they line
 up, the parent walk from a partition, an LVM or LUKS mapper and an md array to one
 drive — the array itself for md, never a member disk — and the refusals
@@ -662,6 +667,8 @@ disk answered by its volume row while `/dev/nvme2n1p2` on another stays on its
 own disk, a named md array reached through `/dev/md/<name>` answered by the
 array and never a member), a mapper volume whose name `findmnt` escaped
 (`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), a
+non-ASCII volume name arriving as `\xHH`-escaped bytes from both `findmnt` and
+pairs output and resolving through them to its own disk, a
 volume whose name holds a run of two spaces resolving to its own disk and never
 the similar single-spaced volume's, in either row order, and a volume name
 holding a tab or a NUL refused outright rather than aliased onto that

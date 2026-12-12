@@ -1678,7 +1678,7 @@ function isBlockDeviceName(value) {
 // the same rule mount-monitor's unescapeFindmnt applies to every column it reads
 // - so an escaped space is a space and not an illegal character, and an escaped
 // control character is a control character the validator can actually see. A name
-// that really contains the four characters \x20 arrives as \x5cx32... and stays
+// that really contains the four characters \x20 arrives as \x5cx20... and stays
 // itself.
 function unescapeFindmnt(text) {
   const s = String(text === undefined || text === null ? "" : text);
@@ -1731,14 +1731,6 @@ function utf8Decode(bytes) {
   return out;
 }
 
-// lsblk is asked in pairs output, and pairs output backslash-escapes what it
-// quotes. Undo those escapes and nothing else: the values are then validated the
-// same way every other device string is.
-function lsblkUnescape(value) {
-  return String(value === undefined || value === null ? "" : value)
-    .replace(/\\(.)/g, function (all, ch) { return ch; });
-}
-
 // The name is also how a mount source FINDS its row in the device table, and that
 // is a wider allowance than a kernel name is: a device-mapper volume, an LVM
 // logical volume or an md array may be named with a space in it, and the name in
@@ -1777,8 +1769,11 @@ function isLookupLabel(value) {
 // collapsed and nothing is trimmed. A control character is left exactly as it is
 // too: softening a tab or a NUL into a space would alias such a name onto a volume
 // genuinely named with a space in that place, which is the same wrong drive in a
-// different shape. isLookupLabel forbids every C0 and C1 byte, so it is what
-// refuses the name, and the root degrades to device-unresolved. What this file
+// different shape. isLookupLabel refuses a name that holds a control character
+// inside it, and the root degrades to device-unresolved; a name whose control
+// characters are only leading or trailing whitespace survives it, because it
+// trims before it tests, and stays an exact key that matches its own row or
+// nothing - never a lookalike. What this file
 // reports and displays goes through sanitizePath and sanitizeText, which do
 // collapse and trim, because a sentence is not a key.
 var NAME_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
@@ -1838,6 +1833,11 @@ function parseRootSource(text) {
 // quotes every value, so a volume name containing a space stays one value and an
 // empty column stays an empty column instead of shifting TYPE and PKNAME onto the
 // wrong token, and it has no header row to strip (-n cannot be combined with -P).
+// Inside those quotes libsmartcols hex-escapes every control character, quote,
+// backslash, dollar, backtick and non-ASCII byte as \xHH - the escape form
+// findmnt's columns print too - so every value goes through the same
+// unescapeFindmnt before it is validated, and a volume name reaches the table's
+// index as the string it is really named with.
 // KNAME is what /proc/diskstats calls the device, NAME is what a human calls it (an
 // LVM volume group reads vg--root there and dm-0 there, a LUKS volume its own
 // label), TYPE is what it is, PKNAME is the row to walk up. A row whose kernel name
@@ -1861,7 +1861,7 @@ function blockTreeRow(line) {
     const pair = new RegExp(LSBLK_PAIR.source, "g");
     let match;
     while ((match = pair.exec(trimmed)) !== null)
-      fields[match[1].toLowerCase()] = lsblkUnescape(match[2]);
+      fields[match[1].toLowerCase()] = unescapeFindmnt(match[2]);
     if (fields.kname === undefined) return null;
     kname = fields.kname;
     name = fields.name === undefined ? "" : fields.name;
