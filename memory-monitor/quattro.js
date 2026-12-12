@@ -1755,6 +1755,22 @@ function isLookupLabel(value) {
   return !LOOKUP_LABEL_UNSAFE.test(s);
 }
 
+// A name whose brackets are the only characters a lookup label refuses. A
+// device-mapper or md volume may genuinely be named with them, and a bracket is
+// no path or command character: such a name is still an exact key, compared and
+// never executed, and it answers its own row or nothing. The bracket findmnt
+// itself appends to a source - the [/subvol] suffix a btrfs mount's source
+// carries - always holds the subvolume's slash, and a slash is one of the
+// characters a label refuses, so findmnt's own bracket can never take this
+// shape: a name that passes here is the volume's own.
+function isBracketedLabel(value) {
+  if (typeof value !== "string") return false;
+  const s = value.trim();
+  if (s.length === 0 || s.length > LOOKUP_LABEL_MAX) return false;
+  if (s.indexOf("[") < 0) return false;
+  return !LOOKUP_LABEL_UNSAFE.test(s.replace(/[\[\]]/g, ""));
+}
+
 // findmnt prints a block device's SOURCE as a path under /dev/ (a subvolume
 // mount adds the subvolume in brackets: /dev/nvme2n1p2[/@]; LVM and LUKS come
 // through /dev/mapper/; a named md array is /dev/md127 or /dev/md/<name>). Anything
@@ -1763,7 +1779,11 @@ function isLookupLabel(value) {
 // name is the last path component with the suffix stripped, the same strip
 // mount-monitor's deviceOf makes, taken out of the form findmnt printed and
 // then validated: a strict kernel name when it is one, otherwise a lookup label, and
-// a by-id link or a hostile source that is neither names no drive at all. Which
+// a by-id link or a hostile source that is neither names no drive at all. A name
+// path whose whole component is a bracketed label is the volume's own name,
+// brackets included: findmnt's suffix always carries the subvolume's slash,
+// which a bracketed label never carries, so the strip cannot cost a volume the
+// brackets in its own name. Which
 // namespace it came from travels with it: one component under /dev/ is the kernel's
 // name, anything deeper is a name path, and rootDriveOf answers each against its own
 // lsblk column.
@@ -1796,6 +1816,14 @@ function blockDeviceNameOf(value) {
   if (rest.length === 0) return null;
   const base = rest.lastIndexOf("/") >= 0 ? rest.slice(rest.lastIndexOf("/") + 1) : rest;
   const via = rest.indexOf("/") < 0 ? ROOT_MATCH_BY_KNAME : ROOT_MATCH_BY_NAME;
+  // A name path's component may be a volume's own bracketed name rather than a
+  // device with findmnt's suffix on it: the whole component is then the key.
+  // findmnt's suffix always carries the subvolume's slash, which a bracketed
+  // label never carries, so the two bracket shapes cannot trade places.
+  if (via === ROOT_MATCH_BY_NAME && raw.length < decoded.length) {
+    const whole = base + decoded.slice(raw.length);
+    if (isBracketedLabel(whole)) return { name: whole, via: via };
+  }
   if (isBlockDeviceName(base)) return { name: base, via: via };
   if (isLookupLabel(base)) return { name: base, via: via };
   // A name this file refuses is still a row the mount table printed as a device,
@@ -1892,7 +1920,7 @@ function blockTreeRow(line) {
   if (!isBlockDeviceName(kname)) return null;
   return {
     kname: kname,
-    name: isLookupLabel(name) ? name : kname,
+    name: (isLookupLabel(name) || isBracketedLabel(name)) ? name : kname,
     type: String(type).toLowerCase().slice(0, 16),
     pkname: isBlockDeviceName(pkname) ? pkname : null,
   };
@@ -1944,7 +1972,7 @@ function isDriveType(type) {
 
 function rootDriveOf(sourceName, tree, via) {
   if (sourceName === null || sourceName === undefined) return null;
-  if (!isLookupLabel(sourceName)) return null;
+  if (!isLookupLabel(sourceName) && !isBracketedLabel(sourceName)) return null;
   const rows = tree === null || tree === undefined ? null : asList(tree);
   if (rows === null || rows.length === 0) return null;
   const byKname = Object.create(null);
@@ -1959,8 +1987,11 @@ function rootDriveOf(sourceName, tree, via) {
     if (!isBlockDeviceName(row.kname)) continue;
     // A NAME that is just the row's own kernel name is not a human label, and a
     // name a human wrote is indexed here even when the same string is some other
-    // row's kernel name - the two namespaces are asked separately.
-    if (!isLookupLabel(row.name) || row.name === row.kname) continue;
+    // row's kernel name - the two namespaces are asked separately. A bracketed
+    // name is indexed as itself, because a volume may be named with brackets and
+    // a bracket-carrying source is keyed by exactly this string.
+    if ((!isLookupLabel(row.name) && !isBracketedLabel(row.name))
+      || row.name === row.kname) continue;
     if (byName[row.name] === undefined) byName[row.name] = row;
   }
   const asked = via === ROOT_MATCH_BY_NAME ? byName : byKname;

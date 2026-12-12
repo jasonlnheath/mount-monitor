@@ -272,10 +272,10 @@ test("a mount source cannot write its own name into the drive name", () => {
   // name is written by whoever made the subvolume. It is cut before the name is
   // validated, so the drive is still the drive and the hostile text is no part
   // of the answer. The whole line is the one SOURCE value findmnt printed, raw
-  // or escaped: default mode hex-escapes only non-printable bytes, and this
-  // fixture's \xHH form is raw mode's shape, the decoder's other accepted
-  // input. The bracket is cut from the decoded value either way, never split
-  // on the spaces inside it.
+  // or escaped: default mode hex-escapes a non-printable byte and a backslash
+  // whose next character is x, and this fixture's \xHH form is raw mode's
+  // shape, the decoder's other accepted input. The bracket is cut from the
+  // decoded value either way, never split on the spaces inside it.
   same(Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt")),
     { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/data\\x20sub;rm\\x20-rf\\x20/]", via: "kname" });
   const hostileParse = Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt"));
@@ -731,6 +731,74 @@ test("a volume name's trailing space is part of its key and is not trimmed into 
       "Root drive sda stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
     assert.equal(out.entry.alert.detail.source, "/dev/mapper/vol");
   }
+});
+
+test("a volume name's own brackets are its key, not the prefix in front of them", () => {
+  // The cut at the first bracket exists for findmnt's own subvolume suffix
+  // (/dev/nvme2n1p2[/@]), where the bracket is findmnt's and the name in front
+  // of it is the device's. But a device-mapper or md volume may be NAMED with
+  // brackets, and /dev/mapper/data[1] is then that volume's whole name: cutting
+  // it keyed the root by "data", which is a DIFFERENT volume's name on this
+  // machine, and the root was measured and named on that twin's disk. The whole
+  // component is the key when it is a bracketed label; findmnt's own suffix
+  // always carries the subvolume's slash, which a label never carries, so the
+  // two bracket shapes cannot trade places and a subvolume mount's source
+  // still resolves by the device's cut name.
+  same(Quattro.blockDeviceNameOf("/dev/mapper/data[1]"),
+    { name: "data[1]", via: "name" },
+    "the bracket belongs to the name, and the name is the whole component");
+  same(Quattro.parseRootSource("/dev/mapper/data[1]\n"),
+    { name: "data[1]", shown: "/dev/mapper/data[1]", via: "name" });
+  same(Quattro.parseRootSource("/dev/mapper/data[/@]\n"),
+    { name: "data", shown: "/dev/mapper/data[/@]", via: "name" },
+    "findmnt's own suffix is cut as it always was, and the volume behind it is the cut name");
+  const rows = [
+    'KNAME="dm-5" NAME="data[1]" TYPE="crypt" PKNAME="sda2"',
+    'KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"',
+    'KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""',
+    'KNAME="dm-6" NAME="data" TYPE="crypt" PKNAME="sdb2"',
+    'KNAME="sdb2" NAME="sdb2" TYPE="part" PKNAME="sdb"',
+    'KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""',
+  ].join("\n");
+  for (const text of [rows, rows.split("\n").reverse().join("\n")]) {
+    const tree = Quattro.parseBlockTree(text);
+    same(Quattro.rootDriveOf("data[1]", tree, "name"),
+      { device: "sda", name: "sda", type: "disk", hops: 2 },
+      "the bracketed volume resolves to the disk under it, in either row order");
+    same(Quattro.rootDriveOf("data", tree, "name"),
+      { device: "sdb", name: "sdb", type: "disk", hops: 2 },
+      "the prefix twin keeps its own disk, in either row order");
+  }
+  // A bracketed name that matches no row stays unresolved: the honest unknown
+  // row, never the twin the cut prefix would have reached. And findmnt's suffix
+  // shape never becomes a key, because it carries the slash a label refuses.
+  const twinOnly = Quattro.parseBlockTree([
+    'KNAME="dm-6" NAME="data" TYPE="crypt" PKNAME="sdb2"',
+    'KNAME="sdb2" NAME="sdb2" TYPE="part" PKNAME="sdb"',
+    'KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""',
+  ].join("\n"));
+  assert.equal(Quattro.rootDriveOf("data[1]", twinOnly, "name"), null,
+    "a bracketed name that matches no volume names no drive, not the prefix twin");
+  assert.equal(Quattro.rootDriveOf("data[/@]", twinOnly, "name"), null,
+    "findmnt's suffix shape is not a name any row is asked for");
+  // End to end: the drive measured, named and reported is sda, the disk under
+  // the root's own bracketed volume, and pegging the twin the cut would have
+  // reached (sdb) would have been the wrong drive's busy time read as this
+  // root's drive half.
+  const w = widget({ source: "/dev/mapper/data[1]\n", tree: rows, stats: RIG_STATS, device: "sda" });
+  w.sample(0, 0);
+  const out = w.poll(1800, POLL_MS, 31.4);
+  assert.equal(w.drive.device, "sda", "the drive measured is the disk the root is on");
+  assert.equal(out.entry.issue,
+    "Root drive sda stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
+  assert.equal(out.entry.alert.detail.source, "/dev/mapper/data[1]");
+  const twin = widget({ source: "/dev/mapper/data[1]\n", tree: rows, stats: RIG_STATS, device: "sdb" });
+  twin.sample(0, 0);
+  const pegged = twin.poll(1990, POLL_MS, 45.0);
+  assert.equal(twin.drive.device, "sda");
+  assert.equal(twin.drive.busyPct, 0, "the root's own disk was idle the whole window");
+  assert.equal(pegged.entry, null,
+    "the twin's busy time is not this root's drive half, and raises no code");
 });
 
 test("the busy window is the gap between two diskstats READS, not between two commits", () => {
