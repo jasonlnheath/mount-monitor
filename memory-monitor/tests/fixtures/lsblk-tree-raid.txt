@@ -1,5 +1,6 @@
+md127        md127        raid1 nvme0n1p1
+md127p1      md127p1      part  md127
 nvme0n1      nvme0n1      disk 
-nvme0n1p1    nvme0n1p1    raid1 nvme0n1
+nvme0n1p1    nvme0n1p1    part  nvme0n1
 nvme1n1      nvme1n1      disk 
-nvme1n1p1    nvme1n1p1    raid1 nvme1n1
-md127        md127        raid 
+nvme1n1p1    nvme1n1p1    part  nvme1n1

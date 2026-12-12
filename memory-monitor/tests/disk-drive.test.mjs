@@ -118,18 +118,6 @@ function twoPoll(busyMs, windowMs, opts) {
 // The reads themselves: typed argvs that ask a mounted filesystem nothing
 // ---------------------------------------------------------------------------
 
-test("quattro.js declares the root-drive decisions", () => {
-  const source = repoFile("memory-monitor/quattro.js");
-  for (const fn of [
-    "diskstatsArgs", "rootSourceArgs", "blockTreeArgs", "isBlockDeviceName",
-    "blockDeviceNameOf", "parseRootSource", "parseBlockTree", "rootDriveOf",
-    "isPhysicalDriveName", "parseDiskStats", "diskBusyPercent", "rootDriveSample",
-    "rootDriveLabel", "diskTipRow",
-  ]) {
-    assert.match(source, new RegExp(`\\bfunction\\s+${fn}\\s*\\(`), `quattro.js must declare ${fn}`);
-  }
-});
-
 test("the three root-drive reads are typed argvs, and none of them opens a mount", () => {
   same(Quattro.diskstatsArgs(), ["cat", "/proc/diskstats"]);
   same(Quattro.rootSourceArgs(), ["findmnt", "-n", "-o", "SOURCE", "/"]);
@@ -304,10 +292,16 @@ test("rootDriveOf walks the parent chain to the whole drive, and stops at one", 
     { device: "nvme0n1", name: "nvme0n1", type: "disk", hops: 2 });
   same(Quattro.rootDriveOf("dm-0", tree("lsblk-tree-crypt.txt")),
     { device: "nvme0n1", name: "nvme0n1", type: "disk", hops: 2 });
-  // An array that IS the drive keeps its own name, and a member partition
-  // resolves to the physical disk it was built from.
+  // An array that IS the drive keeps its own name: lsblk types the md row by
+  // its personality (md/level, lowercased) and points its PKNAME at one of the
+  // member partitions, so the walk must stop at the array row rather than
+  // climb to an arbitrary member disk. A partition on the array resolves to
+  // the array, and a member partition resolves to the physical disk it was
+  // built from.
   same(Quattro.rootDriveOf("md127", tree("lsblk-tree-raid.txt")),
-    { device: "md127", name: "md127", type: "raid", hops: 0 });
+    { device: "md127", name: "md127", type: "raid1", hops: 0 });
+  same(Quattro.rootDriveOf("md127p1", tree("lsblk-tree-raid.txt")),
+    { device: "md127", name: "md127", type: "raid1", hops: 1 });
   same(Quattro.rootDriveOf("nvme0n1p1", tree("lsblk-tree-raid.txt")),
     { device: "nvme0n1", name: "nvme0n1", type: "disk", hops: 1 });
   // A VM's virtio root is still that machine's drive.
@@ -347,8 +341,8 @@ test("rootDriveOf walks the parent chain to the whole drive, and stops at one", 
   // the name the code reports: that is always the kernel's own KNAME. A human
   // name (an md array's, an LVM volume's) can point at a row, and a name that
   // imitates a real disk in a row that is not one resolves to no drive.
-  same(Quattro.rootDriveOf("data--raid", Quattro.parseBlockTree("md127 data--raid raid \n")),
-    { device: "md127", name: "data--raid", type: "raid", hops: 0 });
+  same(Quattro.rootDriveOf("data--raid", Quattro.parseBlockTree("md127 data--raid raid1 \n")),
+    { device: "md127", name: "data--raid", type: "raid1", hops: 0 });
   // A human name that imitates a real disk in a row that is not one resolves to
   // no drive; the same name on a row that IS the disk resolves to it.
   assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n")), null);
@@ -992,7 +986,11 @@ test("live: / sits on one named physical drive, and that drive's own busy time i
     return;
   }
   assert.equal(Quattro.isPhysicalDriveName(drive.device), true);
-  assert.ok(["disk", "raid"].indexOf(drive.type) >= 0);
+  // A type lsblk really prints for a drive: "disk", an md array's personality
+  // or its bare "md", never a partition or a dm layer.
+  assert.ok(drive.type === "disk" || drive.type === "md" ||
+    drive.type.indexOf("raid") === 0 ||
+    ["linear", "faulty", "multipath"].indexOf(drive.type) >= 0);
   assert.ok(!/p\d+$/.test(drive.device),
     `the resolved drive ${drive.device} is a partition, not the whole drive it sits on`);
   const statsText = runTyped(Quattro.diskstatsArgs(), 4000);

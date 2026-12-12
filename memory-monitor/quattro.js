@@ -1434,10 +1434,16 @@ var DISKSTATS_MIN_TOKENS = 14;
 // milliseconds they were measured across.
 var DISK_BUSY_MIN_INTERVAL_MS = 1000;
 var DISK_BUSY_UNUSABLE_RATIO = 1.5;
-// What counts as a drive: a whole disk, or an array that is itself the drive.
-// A partition, a dm/LVM/crypt layer or a loop resolves UP to one and never
-// wears a code of its own.
-var BLOCK_DRIVE_TYPES = ["disk", "raid"];
+// What counts as a drive: a whole disk, or an md array, which is itself the
+// drive. lsblk types an md device from its md/level sysfs attribute,
+// lowercased - raid0, raid1, raid4, raid5, raid6, raid10, linear, faulty,
+// multipath - or "md" when the level is absent; it never prints the bare word
+// "raid". The md row's PKNAME is one of its member partitions, so the walk
+// stops at the array row and the code names and reads the array, not an
+// arbitrary member disk. A partition, a dm/LVM/crypt layer or a loop resolves
+// UP to a drive and never wears a code of its own.
+var BLOCK_DRIVE_TYPES = ["disk", "md", "linear", "faulty", "multipath"];
+var BLOCK_DRIVE_TYPE_PREFIX = "raid";
 var BLOCK_PARENT_MAX_HOPS = 8;
 // lsblk calls several block devices TYPE disk that are not physical media: a
 // loop image, zram, a network block device, an MTD/UBI flash device, a raw RAM
@@ -1718,6 +1724,15 @@ function isPhysicalDriveName(value) {
   return prefix === null || BLOCK_PSEUDO_PREFIXES.indexOf(prefix[0]) < 0;
 }
 
+// The TYPE the walk stops on: an exact drive type, or an md personality whose
+// level starts with "raid" - the kernel's raid levels are a family, matched by
+// prefix rather than enumerated.
+function isDriveType(type) {
+  return typeof type === "string" &&
+    (type.indexOf(BLOCK_DRIVE_TYPE_PREFIX) === 0 ||
+      BLOCK_DRIVE_TYPES.indexOf(type) >= 0);
+}
+
 function rootDriveOf(sourceName, tree) {
   if (sourceName === null || sourceName === undefined) return null;
   const rows = tree === null || tree === undefined ? null : asList(tree);
@@ -1736,7 +1751,7 @@ function rootDriveOf(sourceName, tree) {
   for (let hops = 0; hops <= BLOCK_PARENT_MAX_HOPS; hops++) {
     if (seen[row.kname] === true) return null;
     seen[row.kname] = true;
-    if (BLOCK_DRIVE_TYPES.indexOf(row.type) >= 0)
+    if (isDriveType(row.type))
       return isPhysicalDriveName(row.kname)
         ? { device: row.kname, name: row.name, type: row.type, hops: hops }
         : null;
