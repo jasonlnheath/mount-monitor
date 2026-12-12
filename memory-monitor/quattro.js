@@ -1776,14 +1776,12 @@ function isBracketedLabel(value) {
 // through /dev/mapper/; a named md array is /dev/md127 or /dev/md/<name>). Anything
 // else in that column names no drive: tmpfs, proc, an overlay, a squashfs image, a
 // FUSE mount, sshfs's host:/path, an rclone remote, a loop image file. The device
-// name is the last path component with the suffix stripped, the same strip
-// mount-monitor's deviceOf makes, taken out of the form findmnt printed and
-// then validated: a strict kernel name when it is one, otherwise a lookup label, and
-// a by-id link or a hostile source that is neither names no drive at all. A name
-// path whose whole component is a bracketed label is the volume's own name,
-// brackets included: findmnt's suffix always carries the subvolume's slash,
-// which a bracketed label never carries, so the strip cannot cost a volume the
-// brackets in its own name. Which
+// name is the last path component with findmnt's annotation stripped - the one
+// trailing bracket group whose content starts with the subvolume's slash, and
+// nothing else, because a volume's own name may contain brackets of its own -
+// taken out of the form findmnt printed and then validated: a strict kernel name
+// when it is one, otherwise a lookup label or a bracketed one, and a by-id link
+// or a hostile source that is neither names no drive at all. Which
 // namespace it came from travels with it: one component under /dev/ is the kernel's
 // name, anything deeper is a name path, and rootDriveOf answers each against its own
 // lsblk column.
@@ -1808,23 +1806,44 @@ function decodedSourcePath(value) {
   return String(value === undefined || value === null ? "" : value).slice(0, DEVICE_PATH_MAX);
 }
 
+// findmnt's own annotation on a mount source: the one trailing bracket group
+// whose content is the mount's root and starts with its slash ([/@],
+// [/@home]). Only that group comes off, from the end of the source - the
+// source is never cut at its first bracket, because a device-mapper or md
+// volume may itself be named with brackets: data[1] and data[1][/@] are both
+// the volume data[1] (the second mounted from subvolume /@), while a trailing
+// group whose content has no slash is part of the volume's own name and stays.
+// The group's opener is found by walking the brackets, not by taking the last
+// one: a subvolume may itself be named with brackets, and data[/a[b]] is the
+// volume data mounted from subvolume /a[b], not some volume the inner bracket
+// would name.
+function stripSubvolSuffix(decoded) {
+  const s = String(decoded);
+  if (s.length === 0 || s.charAt(s.length - 1) !== "]") return s;
+  let depth = 0;
+  let open = -1;
+  for (let i = s.length - 1; i >= 0; i--) {
+    const c = s.charAt(i);
+    if (c === "]") depth++;
+    else if (c === "[") {
+      depth--;
+      if (depth === 0) { open = i; break; }
+    }
+  }
+  if (open < 0 || s.charAt(open + 1) !== "/") return s;
+  return s.slice(0, open);
+}
+
 function blockDeviceNameOf(value) {
   const decoded = decodedSourcePath(unescapeFindmnt(value));
-  const raw = decoded.split("[")[0];
+  const raw = stripSubvolSuffix(decoded);
   if (raw.indexOf("/dev/") !== 0) return null;
   const rest = raw.slice("/dev/".length);
   if (rest.length === 0) return null;
   const base = rest.lastIndexOf("/") >= 0 ? rest.slice(rest.lastIndexOf("/") + 1) : rest;
   const via = rest.indexOf("/") < 0 ? ROOT_MATCH_BY_KNAME : ROOT_MATCH_BY_NAME;
-  // A name path's component may be a volume's own bracketed name rather than a
-  // device with findmnt's suffix on it: the whole component is then the key.
-  // findmnt's suffix always carries the subvolume's slash, which a bracketed
-  // label never carries, so the two bracket shapes cannot trade places.
-  if (via === ROOT_MATCH_BY_NAME && raw.length < decoded.length) {
-    const whole = base + decoded.slice(raw.length);
-    if (isBracketedLabel(whole)) return { name: whole, via: via };
-  }
   if (isBlockDeviceName(base)) return { name: base, via: via };
+  if (isBracketedLabel(base)) return { name: base, via: via };
   if (isLookupLabel(base)) return { name: base, via: via };
   // A name this file refuses is still a row the mount table printed as a device,
   // and a control character in it is called out because it must never be guessed

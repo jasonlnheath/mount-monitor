@@ -331,11 +331,11 @@ calibrated curves, codes watch discrete faults):
   exact key — they match their own row or nothing, never a lookalike. So
   `/dev/mapper/my\x20disk` is the volume `my disk` and reaches the disk under it,
   and a volume whose own name carries brackets is keyed by that whole name
-  (`/dev/mapper/data[1]` is the volume `data[1]`, never the volume `data`):
-  `findmnt`'s own bracket suffix always carries the subvolume's slash, which a
-  name never carries, so a volume's brackets and `findmnt`'s cannot trade
-  places, and a subvolume mount's source still resolves by the device's cut
-  name.
+  (`/dev/mapper/data[1]` is the volume `data[1]`, never the volume `data`, and
+  the same volume mounted from a subvolume — `/dev/mapper/data[1][/@]` — is
+  still `data[1]`): `findmnt`'s own annotation is the one trailing bracket
+  group whose content starts with the subvolume's slash, only that is
+  stripped, and a volume's brackets stay in the key.
   A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
   loop, `zram` or a ram device — is not physical media and gets no drive half at
   all: the row stays the honest unknown row that says the root drive could not be
@@ -692,9 +692,11 @@ space-named twin (degraded to `device-unresolved`, in either row order), a
 volume whose name ENDS in a space resolving to its own disk and not to that
 machine's space-less twin on another disk, in either row order, a volume whose
 own name carries brackets keyed by that whole name and never by the prefix in
-front of them (which is a different volume's name — findmnt's own subvolume
-suffix carries the slash a name never carries, so it is still cut, and a
-bracketed name that matches no row degrades to `device-unresolved`), and the busy
+front of them (which is a different volume's name — alone and with findmnt's
+trailing `[/@]` annotation on top, in either row order, with only that
+annotation stripped so the rig's own annotated source still keys the
+partition, and a bracketed name that matches no row degrades to
+`device-unresolved`), and the busy
 window measured between the two diskstats READS rather than between two cycle
 commits (a slow cycle followed by a prompt one reads 30 percent and not 100, a
 prompt cycle followed by a slow commit does not hide a drive pegged at 90, and a

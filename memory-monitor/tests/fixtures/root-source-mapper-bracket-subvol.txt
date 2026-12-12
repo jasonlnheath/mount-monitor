@@ -1,0 +1,9 @@
+# Fixture note: the same bracket-named root volume as
+# root-source-mapper-bracket.txt, mounted from btrfs subvolume /@, so
+# findmnt's own annotation rides ON TOP of the volume's own brackets:
+# /dev/mapper/data[1][/@]. Only the trailing slash-led group is the
+# annotation - the volume is still data[1], and a source cut at its first
+# bracket keys the DIFFERENT volume "data" on a DIFFERENT disk
+# (lsblk-tree-mapper-bracket.txt). Not something this rig has; it is what
+# findmnt prints when a machine does have one.
+/dev/mapper/data[1][/@]

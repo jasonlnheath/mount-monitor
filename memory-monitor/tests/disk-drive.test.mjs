@@ -37,7 +37,11 @@
 // which only pairs output can carry) and the mapper-trailing pair (a volume whose
 // name ENDS in a space, which findmnt's default mode prints raw, beside a
 // space-less twin of the same name on another disk - a trimmed key is the twin's
-// key). A busy window is measured between two diskstats READS, and a test that
+// key) and the mapper-bracket pair (a volume NAMED with brackets -
+// /dev/mapper/data[1] - beside a bracket-less twin of the same prefix name on
+// another disk, with and without findmnt's [/@] annotation on top, which is the
+// compound shape: only the trailing slash-led group is findmnt's, so a key cut
+// at the first bracket is the twin's key). A busy window is measured between two diskstats READS, and a test that
 // wants a slow cycle says so with `extra.lagMs`, the reader that delays the commit
 // while the ticks were already read.
 import test from "node:test";
@@ -734,40 +738,45 @@ test("a volume name's trailing space is part of its key and is not trimmed into 
 });
 
 test("a volume name's own brackets are its key, not the prefix in front of them", () => {
-  // The cut at the first bracket exists for findmnt's own subvolume suffix
-  // (/dev/nvme2n1p2[/@]), where the bracket is findmnt's and the name in front
-  // of it is the device's. But a device-mapper or md volume may be NAMED with
-  // brackets, and /dev/mapper/data[1] is then that volume's whole name: cutting
-  // it keyed the root by "data", which is a DIFFERENT volume's name on this
-  // machine, and the root was measured and named on that twin's disk. The whole
-  // component is the key when it is a bracketed label; findmnt's own suffix
-  // always carries the subvolume's slash, which a label never carries, so the
-  // two bracket shapes cannot trade places and a subvolume mount's source
-  // still resolves by the device's cut name.
+  // findmnt's own subvolume annotation is the one TRAILING bracket group whose
+  // content starts with the subvolume's slash (/dev/nvme2n1p2[/@]), and only
+  // that group is stripped, from the end of the source. But a device-mapper or
+  // md volume may be NAMED with brackets, and /dev/mapper/data[1] is then that
+  // volume's whole name - a source cut at its FIRST bracket keyed "data",
+  // which is a DIFFERENT volume's name on this machine, and the root was
+  // measured and named on that twin's disk. The compound
+  // /dev/mapper/data[1][/@] - the same bracket-named volume mounted from
+  // subvolume /@, findmnt's annotation riding on top of the volume's own
+  // brackets - is still the volume data[1] once the trailing slash-led group
+  // alone comes off, in either shape, in either row order.
   same(Quattro.blockDeviceNameOf("/dev/mapper/data[1]"),
     { name: "data[1]", via: "name" },
     "the bracket belongs to the name, and the name is the whole component");
-  same(Quattro.parseRootSource("/dev/mapper/data[1]\n"),
+  same(Quattro.blockDeviceNameOf("/dev/mapper/data[1][/@]"),
+    { name: "data[1]", via: "name" },
+    "the annotation comes off and the volume's own brackets do not");
+  same(Quattro.parseRootSource(fixture("root-source-mapper-bracket.txt")),
     { name: "data[1]", shown: "/dev/mapper/data[1]", via: "name" });
+  same(Quattro.parseRootSource(fixture("root-source-mapper-bracket-subvol.txt")),
+    { name: "data[1]", shown: "/dev/mapper/data[1][/@]", via: "name" },
+    "both fixtures key the same volume, annotation or none");
   same(Quattro.parseRootSource("/dev/mapper/data[/@]\n"),
     { name: "data", shown: "/dev/mapper/data[/@]", via: "name" },
-    "findmnt's own suffix is cut as it always was, and the volume behind it is the cut name");
-  const rows = [
-    'KNAME="dm-5" NAME="data[1]" TYPE="crypt" PKNAME="sda2"',
-    'KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"',
-    'KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""',
-    'KNAME="dm-6" NAME="data" TYPE="crypt" PKNAME="sdb2"',
-    'KNAME="sdb2" NAME="sdb2" TYPE="part" PKNAME="sdb"',
-    'KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""',
-  ].join("\n");
-  for (const text of [rows, rows.split("\n").reverse().join("\n")]) {
-    const tree = Quattro.parseBlockTree(text);
+    "a volume with no brackets of its own is its cut name once annotated");
+  same(Quattro.parseRootSource("/dev/mapper/data[/a[b]]\n"),
+    { name: "data", shown: "/dev/mapper/data[/a[b]]", via: "name" },
+    "an annotation whose subvolume name holds brackets is still the annotation");
+  same(Quattro.parseRootSource("/dev/nvme2n1p2[/@]\n"),
+    { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/@]", via: "kname" },
+    "the rig's own annotated source still keys the partition, by kname");
+  for (const file of ["lsblk-tree-mapper-bracket.txt", "lsblk-tree-mapper-bracket-rev.txt"]) {
+    const tree = Quattro.parseBlockTree(fixture(file));
     same(Quattro.rootDriveOf("data[1]", tree, "name"),
       { device: "sda", name: "sda", type: "disk", hops: 2 },
-      "the bracketed volume resolves to the disk under it, in either row order");
+      `${file}: the bracketed volume resolves to the disk under it`);
     same(Quattro.rootDriveOf("data", tree, "name"),
       { device: "sdb", name: "sdb", type: "disk", hops: 2 },
-      "the prefix twin keeps its own disk, in either row order");
+      `${file}: the prefix twin keeps its own disk`);
   }
   // A bracketed name that matches no row stays unresolved: the honest unknown
   // row, never the twin the cut prefix would have reached. And findmnt's suffix
@@ -781,24 +790,28 @@ test("a volume name's own brackets are its key, not the prefix in front of them"
     "a bracketed name that matches no volume names no drive, not the prefix twin");
   assert.equal(Quattro.rootDriveOf("data[/@]", twinOnly, "name"), null,
     "findmnt's suffix shape is not a name any row is asked for");
-  // End to end: the drive measured, named and reported is sda, the disk under
-  // the root's own bracketed volume, and pegging the twin the cut would have
-  // reached (sdb) would have been the wrong drive's busy time read as this
-  // root's drive half.
-  const w = widget({ source: "/dev/mapper/data[1]\n", tree: rows, stats: RIG_STATS, device: "sda" });
-  w.sample(0, 0);
-  const out = w.poll(1800, POLL_MS, 31.4);
-  assert.equal(w.drive.device, "sda", "the drive measured is the disk the root is on");
-  assert.equal(out.entry.issue,
-    "Root drive sda stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
-  assert.equal(out.entry.alert.detail.source, "/dev/mapper/data[1]");
-  const twin = widget({ source: "/dev/mapper/data[1]\n", tree: rows, stats: RIG_STATS, device: "sdb" });
-  twin.sample(0, 0);
-  const pegged = twin.poll(1990, POLL_MS, 45.0);
-  assert.equal(twin.drive.device, "sda");
-  assert.equal(twin.drive.busyPct, 0, "the root's own disk was idle the whole window");
-  assert.equal(pegged.entry, null,
-    "the twin's busy time is not this root's drive half, and raises no code");
+  // End to end, for both source shapes: the drive measured, named and reported
+  // is sda, the disk under the root's own bracketed volume, and pegging the
+  // twin the cut would have reached (sdb) would have been the wrong drive's
+  // busy time read as this root's drive half.
+  for (const file of ["root-source-mapper-bracket.txt", "root-source-mapper-bracket-subvol.txt"]) {
+    const source = fixture(file);
+    const w = widget({ source, tree: fixture("lsblk-tree-mapper-bracket.txt"), stats: RIG_STATS, device: "sda" });
+    w.sample(0, 0);
+    const out = w.poll(1800, POLL_MS, 31.4);
+    assert.equal(w.drive.device, "sda", `${file}: the drive measured is the disk the root is on`);
+    assert.equal(out.entry.issue,
+      "Root drive sda stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
+    assert.equal(out.entry.alert.detail.source,
+      file === "root-source-mapper-bracket.txt" ? "/dev/mapper/data[1]" : "/dev/mapper/data[1][/@]");
+    const twin = widget({ source, tree: fixture("lsblk-tree-mapper-bracket.txt"), stats: RIG_STATS, device: "sdb" });
+    twin.sample(0, 0);
+    const pegged = twin.poll(1990, POLL_MS, 45.0);
+    assert.equal(twin.drive.device, "sda");
+    assert.equal(twin.drive.busyPct, 0, `${file}: the root's own disk was idle the whole window`);
+    assert.equal(pegged.entry, null,
+      `${file}: the twin's busy time is not this root's drive half, and raises no code`);
+  }
 });
 
 test("the busy window is the gap between two diskstats READS, not between two commits", () => {
