@@ -656,9 +656,9 @@ test("DISK: machine IO pressure with the root drive idle raises nothing at all",
   // And a run that was already going ends the moment the drive half drops under
   // the bar, whatever the machine score is doing.
   const hot = widget();
-  hot.poll(400, 0, 31.4);
-  const run = hot.poll(400, POLL_MS, 31.4);
-  assert.equal(hot.drive.busyPct, 20);
+  hot.poll(1300, 0, 31.4);
+  const run = hot.poll(1300, POLL_MS, 31.4);
+  assert.equal(hot.drive.busyPct, 65);
   assert.equal(run.next.amberRuns, 1);
   const cooled = hot.poll(4, 2000, 99.9);
   assert.equal(cooled.entry, null);
@@ -682,10 +682,12 @@ test("DISK: a pegged root drive with nobody waiting on it raises nothing", () =>
 test("DISK: the rig's own ordinary busy window raises nothing, the milder half sets the band", () => {
   // The idle pair read the way the bar reads it: rootDriveSample measures the
   // drive half between the two real captures across their 3003 ms window, and
-  // diskSysCode sees it beside the rig's own calm pressure capture. The
-  // machine's background busy is over the red bar on the drive half alone, and
-  // the calm stall score is the milder half, so nothing fires and a run
-  // already held resets.
+  // diskSysCode sees it beside pressure scores far over the machine's own red
+  // bar - the rig's real red-band capture, the C3998 incident's own 64.2, and
+  // the ceiling. The rig's ordinary background busy (33.4 percent) sits under
+  // the drive's own amber bar, so the drive is the milder half, a cloud-wait
+  // class score never gets its corroboration, nothing fires, and a run already
+  // held resets.
   const before = Quattro.parseDiskStats(fixture("diskstats-rig-idle-before.txt"));
   const baseline = { device: "nvme2n1", atMs: T0, ioTicksMs: before.devices.nvme2n1.ioTicksMs };
   const drive = Quattro.rootDriveSample(RIG_SOURCE, true, RIG_TREE, true,
@@ -693,103 +695,110 @@ test("DISK: the rig's own ordinary busy window raises nothing, the milder half s
   assert.equal(drive.resolved, true);
   assert.equal(drive.device, "nvme2n1");
   assert.equal(drive.busyPct, 33.4);
-  assert.ok(drive.busyPct >= Quattro.DISK_RED_AT,
-    "the rig's own background busy is over the red bar on the drive half alone");
-  const psi = Quattro.parseIoPsi(fixture("io-psi-calm.txt"));
-  const out = Quattro.diskSysCode(psi, psi.readable, drive,
-    { amberRuns: 1, runStartMs: T0, sample: baseline }, T0 + 3003);
-  assert.equal(out.entry, null);
-  assert.equal(out.next.amberRuns, 0);
-  assert.equal(out.next.runStartMs, null);
-  assert.ok(out.next.sample !== null);
+  assert.ok(drive.busyPct < Quattro.DISK_DRIVE_AMBER_AT,
+    "the rig's own ordinary background busy sits under the drive amber bar");
+  const red = Quattro.parseIoPsi(fixture("io-psi-red.txt"));
+  for (const psi of [red, { someAvg60: 64.2 }, { someAvg60: 99.9 }]) {
+    const out = Quattro.diskSysCode(psi, red.readable, drive,
+      { amberRuns: 1, runStartMs: T0, sample: baseline }, T0 + 3003);
+    assert.equal(out.entry, null,
+      `pressure ${psi.someAvg60} across the rig's own background busy is not a code`);
+    assert.equal(out.next.amberRuns, 0, "the sustained run resets when the drive half is under the bar");
+    assert.equal(out.next.runStartMs, null);
+    assert.ok(out.next.sample !== null);
+  }
 });
 
 test("DISK: both halves over the same bar is the code, and the milder half sets the band", () => {
   const w = widget();
   w.sample(0, 0);
-  const bothRed = w.poll(1248, POLL_MS, 31.4);
-  assert.equal(w.drive.busyPct, 62.4);
+  const bothRed = w.poll(1800, POLL_MS, 31.4);
+  assert.equal(w.drive.busyPct, 90);
   assert.equal(bothRed.entry.band, 2);
   assert.equal(bothRed.entry.sev, "r");
   assert.equal(bothRed.entry.issue,
-    "Root drive nvme2n1 stalls: 62.4% busy, IO pressure 31.4 over the red bar.");
+    "Root drive nvme2n1 stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
   // Drive red, machine score only amber: at most amber, and amber still needs
   // the sustain.
-  const driveRedScoreAmber = w.poll(1248, POLL_MS, 12.6);
+  const driveRedScoreAmber = w.poll(1800, POLL_MS, 12.6);
   assert.equal(driveRedScoreAmber.entry, null, "one poll is not yet a sustained amber");
   assert.equal(driveRedScoreAmber.next.amberRuns, 1);
-  const sustained = w.poll(1248, POLL_MS, 12.6);
+  const sustained = w.poll(1800, POLL_MS, 12.6);
   assert.equal(sustained.entry.band, 1);
   assert.equal(sustained.entry.issue,
-    "Root drive nvme2n1 stalls: 62.4% busy, IO pressure 12.6 held 2 polls.");
+    "Root drive nvme2n1 stalls: 90.0% busy, IO pressure 12.6 held 2 polls.");
   // Machine score red, drive only amber: amber at most, never red.
   const calm = widget();
   calm.sample(0, 0);
-  calm.poll(284, POLL_MS, 31.4);
-  assert.equal(calm.drive.busyPct, 14.2);
-  const pressureRed = calm.poll(284, POLL_MS, 31.4);
+  calm.poll(1300, POLL_MS, 31.4);
+  assert.equal(calm.drive.busyPct, 65);
+  const pressureRed = calm.poll(1300, POLL_MS, 31.4);
   assert.equal(pressureRed.entry.band, 1);
   assert.equal(pressureRed.entry.issue,
-    "Root drive nvme2n1 stalls: 14.2% busy, IO pressure 31.4 held 2 polls.");
+    "Root drive nvme2n1 stalls: 65.0% busy, IO pressure 31.4 held 2 polls.");
 });
 
-test("DISK: the bars sit at 10 amber and 25 red, at and over, on both halves", () => {
+test("DISK: the pressure bars sit at 10 amber and 25 red, the drive's own at 60 and 85", () => {
   const at = widget();
   at.sample(0, 0);
-  at.poll(200, POLL_MS, 10.0); // drive exactly 10, score exactly 10
-  assert.equal(at.drive.busyPct, 10);
-  const held = at.poll(200, POLL_MS, 10.0);
-  assert.equal(held.entry.band, 1, "10 on both halves is at the amber bar");
-  assert.equal(held.entry.issue, "Root drive nvme2n1 stalls: 10.0% busy, IO pressure 10.0 held 2 polls.");
+  at.poll(1200, POLL_MS, 10.0); // drive exactly 60, score exactly 10
+  assert.equal(at.drive.busyPct, 60);
+  const held = at.poll(1200, POLL_MS, 10.0);
+  assert.equal(held.entry.band, 1, "60 busy and 10 pressure are at the amber bar on both halves");
+  assert.equal(held.entry.issue, "Root drive nvme2n1 stalls: 60.0% busy, IO pressure 10.0 held 2 polls.");
   const under = widget();
   under.sample(0, 0);
-  under.poll(198, POLL_MS, 9.9);
-  assert.equal(under.drive.busyPct, 9.9);
-  assert.equal(under.poll(198, POLL_MS, 9.9).entry, null, "under the bar on either half is not a code");
+  under.poll(1198, POLL_MS, 9.9);
+  assert.equal(under.drive.busyPct, 59.9);
+  assert.equal(under.poll(1198, POLL_MS, 9.9).entry, null, "under the bar on either half is not a code");
   const red = widget();
   red.sample(0, 0);
-  const justRed = red.poll(500, POLL_MS, 25.0);
-  assert.equal(red.drive.busyPct, 25);
-  assert.equal(justRed.entry.band, 2, "25 on both halves is at the red bar");
+  const justRed = red.poll(1700, POLL_MS, 25.0);
+  assert.equal(red.drive.busyPct, 85);
+  assert.equal(justRed.entry.band, 2, "85 busy and 25 pressure are at the red bar on both halves");
   const justUnder = widget();
   justUnder.sample(0, 0);
-  assert.equal(justUnder.poll(498, POLL_MS, 24.9).entry, null, "24.9 is not the red bar");
-  const notRed = justUnder.poll(498, POLL_MS, 24.9);
-  assert.equal(justUnder.drive.busyPct, 24.9);
+  assert.equal(justUnder.poll(1698, POLL_MS, 24.9).entry, null, "24.9 is not the red bar");
+  const notRed = justUnder.poll(1698, POLL_MS, 24.9);
+  assert.equal(justUnder.drive.busyPct, 84.9);
   assert.equal(notRed.entry.band, 1);
-  assert.equal(notRed.entry.issue, "Root drive nvme2n1 stalls: 24.9% busy, IO pressure 24.9 held 2 polls.");
+  assert.equal(notRed.entry.issue, "Root drive nvme2n1 stalls: 84.9% busy, IO pressure 24.9 held 2 polls.");
   assert.equal(Quattro.DISK_AMBER_AT, 10);
   assert.equal(Quattro.DISK_RED_AT, 25);
+  assert.equal(Quattro.DISK_DRIVE_AMBER_AT, 60);
+  assert.equal(Quattro.DISK_DRIVE_RED_AT, 85);
   assert.equal(Quattro.DISK_SUSTAIN_POLLS, 2);
 });
 
 test("DISK: the row names the drive this machine's root actually sits on", () => {
   const w = widget();
   w.sample(0, 0);
-  const out = w.poll(800, POLL_MS, 31.4);
-  assert.equal(w.drive.busyPct, 40);
+  const out = w.poll(1800, POLL_MS, 31.4);
+  assert.equal(w.drive.busyPct, 90);
   assert.equal(out.entry.code, "C3998", "the DISK code keeps its identity, only its meaning changes");
   assert.equal(out.entry.alert.sys, "disk");
   assert.equal(out.entry.alert.key, "sys|disk");
   const detail = out.entry.alert.detail;
   assert.equal(detail.device, "nvme2n1");
   assert.equal(detail.source, "/dev/nvme2n1p2[/@]");
-  assert.equal(detail.busyPct, 40);
+  assert.equal(detail.busyPct, 90);
   assert.equal(detail.someAvg60, 31.4);
-  assert.equal(detail.amberAt, 10);
-  assert.equal(detail.redAt, 25);
+  assert.equal(detail.pressureAmberAt, 10);
+  assert.equal(detail.pressureRedAt, 25);
+  assert.equal(detail.driveAmberAt, 60);
+  assert.equal(detail.driveRedAt, 85);
   // The hover names the drive and both numbers, so a root-drive stall can be
   // told from a cloud wait without opening anything.
   const tip = Quattro.codeTip(out.entry);
   const row = tip.rows.filter(part => part.label === "Drive:")[0];
   assert.ok(row !== undefined, "a DISK row must carry a Drive: hover row");
-  assert.equal(row.text, "root drive nvme2n1, 40.0% busy, io pressure avg60 31.4");
+  assert.equal(row.text, "root drive nvme2n1, 90.0% busy, io pressure avg60 31.4");
   assert.equal(tip.header, "C3998");
   // The diagnosis and the click's note both say which device the code is about.
   const diagnosis = JSON.parse(Quattro.systemDiagnosisJson(out.entry));
   assert.equal(diagnosis.detail.device, "nvme2n1");
-  assert.equal(diagnosis.detail.busyPct, 40);
-  assert.equal(diagnosis.cause, "Root drive nvme2n1 stalls: 40.0% busy, IO pressure 31.4 over the red bar.");
+  assert.equal(diagnosis.detail.busyPct, 90);
+  assert.equal(diagnosis.cause, "Root drive nvme2n1 stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
   assert.match(diagnosis.recommendation, /physical root drive named in the detail/);
   assert.match(diagnosis.recommendation, /never a cloud, network or fuse mount/);
   const note = Quattro.codeNotePayload(out.entry, []);
@@ -871,7 +880,7 @@ test("DISK: an unknown drive half is an honest unknown row at the caution band, 
 test("DISK: the sustained run, the sample and the occurrence identity survive a poll whose read failed", () => {
   const w = widget();
   w.poll(800, 0, 12.6); // the baseline poll says nothing
-  const first = w.poll(800, POLL_MS, 12.6);
+  const first = w.poll(1300, POLL_MS, 12.6);
   assert.equal(first.entry, null, "one poll over the amber bar is not yet a sustained one");
   assert.equal(w.prev.amberRuns, 1);
   assert.equal(w.prev.runStartMs, T0 + POLL_MS);
@@ -888,16 +897,16 @@ test("DISK: the sustained run, the sample and the occurrence identity survive a 
   // poll that failed in the middle of it does not start a second one. The failed
   // poll's wall time is not erased either - the honest window spans it, so the
   // busy percent is measured across 4 s rather than 2.
-  const sustained = w.poll(800, POLL_MS, 12.6, { statsOk: true });
+  const sustained = w.poll(2800, POLL_MS, 12.6, { statsOk: true });
   assert.equal(sustained.entry.issue,
-    "Root drive nvme2n1 stalls: 20.0% busy, IO pressure 12.6 held 2 polls.");
+    "Root drive nvme2n1 stalls: 70.0% busy, IO pressure 12.6 held 2 polls.");
   assert.equal(sustained.entry.alert.detail.runStartMs, T0 + POLL_MS);
   const occurrence = Quattro.codeOccurrenceOf(sustained.entry);
   assert.equal(occurrence.key, "sys|disk");
   assert.equal(occurrence.epoch, (T0 + POLL_MS) / 1000);
   // The same stall on the next poll is the same occurrence, and a seen record
   // of it suppresses a second note.
-  const again = w.poll(800, POLL_MS, 12.6);
+  const again = w.poll(1300, POLL_MS, 12.6);
   assert.equal(again.entry.alert.detail.runStartMs, T0 + POLL_MS);
   assert.equal(Quattro.codeOccurrenceOf(again.entry).epoch, (T0 + POLL_MS) / 1000);
   assert.equal(Quattro.seenSuppressed(Quattro.codeOccurrenceOf(again.entry), occurrence), true);
@@ -907,11 +916,11 @@ test("DISK: the sustained run, the sample and the occurrence identity survive a 
   assert.equal(calm.entry, null);
   assert.equal(w.prev.amberRuns, 0);
   assert.equal(w.prev.runStartMs, null);
-  const fresh = w.poll(12000, 70000, 12.6);
-  assert.equal(w.drive.busyPct, 17.1);
+  const fresh = w.poll(46000, 70000, 12.6);
+  assert.equal(w.drive.busyPct, 65.7);
   assert.equal(fresh.entry, null, "the first poll of the new run says nothing");
-  const fresh2 = w.poll(400, POLL_MS, 12.6);
-  assert.equal(w.drive.busyPct, 20);
+  const fresh2 = w.poll(1300, POLL_MS, 12.6);
+  assert.equal(w.drive.busyPct, 65);
   const newer = Quattro.codeOccurrenceOf(fresh2.entry);
   assert.ok(newer.epoch > occurrence.epoch + Quattro.CODE_SEEN_TOL_SEC.disk,
     "a stall that released and re-sustained is a new occurrence");
@@ -921,7 +930,7 @@ test("DISK: the sustained run, the sample and the occurrence identity survive a 
 test("DISK: a calibration quiet window drops the row and keeps the measurement", () => {
   const w = widget();
   w.poll(0, 0, 31.4);
-  const out = w.poll(800, POLL_MS, 31.4);
+  const out = w.poll(1800, POLL_MS, 31.4);
   assert.equal(out.entry.band, 2);
   const quiet = Quattro.sysCodesQuiet(null, null, null, null, out, true);
   same(quiet.entries, []);
@@ -930,8 +939,8 @@ test("DISK: a calibration quiet window drops the row and keeps the measurement",
   same(quiet.diskNext.sample, w.drive.sample);
   // After the run the next poll measures against the sample taken during it, so
   // a quiet window is one long honest window rather than a lost baseline.
-  const next = w.poll(600, POLL_MS, 31.4);
-  assert.equal(next.entry.alert.detail.busyPct, 30);
+  const next = w.poll(1800, POLL_MS, 31.4);
+  assert.equal(next.entry.alert.detail.busyPct, 90);
   // A code family the quiet window does not touch rides through untouched.
   const notQuiet = Quattro.sysCodesQuiet({ code: "C0001" }, null, null, null, out, true);
   assert.equal(notQuiet.entries.length, 1);
@@ -942,15 +951,15 @@ test("DISK copy follows the plugin's language law", () => {
   const rows = [];
   const w = widget();
   w.sample(0, 0);
-  rows.push(w.poll(800, POLL_MS, 31.4).entry.issue);
-  assert.equal(w.poll(800, POLL_MS, 12.6).entry, null, "one amber poll says nothing");
-  rows.push(w.poll(800, POLL_MS, 12.6).entry.issue);
+  rows.push(w.poll(1800, POLL_MS, 31.4).entry.issue);
+  assert.equal(w.poll(1300, POLL_MS, 12.6).entry, null, "one amber poll says nothing");
+  rows.push(w.poll(1300, POLL_MS, 12.6).entry.issue);
   rows.push(w.poll(0, POLL_MS, 31.4, { statsOk: false }).entry.issue);
   rows.push(Quattro.diskSysCode({ someAvg60: 31.4 }, true,
     twoPoll(0, POLL_MS, { source: fixture("root-source-nbd.txt"), tree: fixture("lsblk-tree-nbd.txt") }),
     null, T0).entry.issue);
   rows.push(Quattro.diskSysCode({ someAvg60: 31.4 }, true,
-    twoPoll(800, POLL_MS, { source: fixture("root-source-hostile-subvol.txt") }), null, T0).entry.issue);
+    twoPoll(1800, POLL_MS, { source: fixture("root-source-hostile-subvol.txt") }), null, T0).entry.issue);
   rows.push(Quattro.diskTipRow({ device: "nvme2n1", busyPct: 40, someAvg60: 31.4 }));
   rows.push(Quattro.diskTipRow({ device: null, busyPct: null, someAvg60: 31.4 }));
   rows.push(Quattro.systemDiagnosisRecommendation("disk", "r"));
@@ -963,8 +972,8 @@ test("DISK copy follows the plugin's language law", () => {
   // A hostile subvolume name never reaches the sentence even though the source
   // string is kept in the record.
   const hostile = Quattro.diskSysCode({ someAvg60: 31.4 }, true,
-    twoPoll(800, POLL_MS, { source: fixture("root-source-hostile-subvol.txt") }), null, T0);
-  assert.equal(hostile.entry.issue, "Root drive nvme2n1 stalls: 40.0% busy, IO pressure 31.4 over the red bar.");
+    twoPoll(1800, POLL_MS, { source: fixture("root-source-hostile-subvol.txt") }), null, T0);
+  assert.equal(hostile.entry.issue, "Root drive nvme2n1 stalls: 90.0% busy, IO pressure 31.4 over the red bar.");
   assert.equal(hostile.entry.alert.detail.source, "/dev/nvme2n1p2[/data\\x20sub;rm\\x20-rf\\x20/]");
   const note = Quattro.codeNotePayload(hostile.entry, []);
   assert.ok(note.indexOf("rm -rf") < 0, `a mount source must not write a note sentence: ${note}`);
@@ -1086,8 +1095,8 @@ test("live: / sits on one named physical drive, and that drive's own busy time i
       assert.ok(row.entry.issue.indexOf("Root drive " + drive.device) === 0, row.entry.issue);
       assert.equal(row.entry.alert.detail.device, drive.device);
       if (row.entry.band === 2) {
-        assert.ok(pct >= Quattro.DISK_RED_AT,
-          `a severe row needs the drive itself over the red bar, not pressure alone (${pct})`);
+        assert.ok(pct >= Quattro.DISK_DRIVE_RED_AT,
+          `a severe row needs the drive itself over its own red bar, not pressure alone (${pct})`);
         assert.ok(psi.someAvg60 >= Quattro.DISK_RED_AT,
           `a severe row needs the stall score over the red bar too (${psi.someAvg60})`);
       }

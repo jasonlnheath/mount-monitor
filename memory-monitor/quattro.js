@@ -1392,18 +1392,23 @@ var LAYER_UNITS = [
   "owed.service",
 ];
 
-// DISK bars, first cuts shipped as defaults and revisited when round 10's
-// calibration exists, and the same numbers the root-drive rule applies to (the
-// captain's 2026-12-11 ruling, after C3998 lit severe on a machine whose
-// physical drives were idle for the whole reading window): the bars belong to
-// the ROOT DRIVE's own busy percent, and the kernel IO stall score (some
-// avg60) has to corroborate them. Sustained means two consecutive polls at or
-// over the amber bar; the red bar lights on one poll (avg60 is already a
-// sixty-second window). Pressure alone never raises the code, and neither does
-// a drive busy with nobody waiting on it: the band is the milder of the two
-// readings, because waiting is what a stall is.
+// DISK bars, one pair per half (the captain's 2026-12-11 rulings, after C3998
+// lit severe on a machine whose physical drives were idle for the whole
+// reading window): the machine's IO stall score (some avg60) keeps its own
+// first-cut bars, 10 amber and 25 red, and the ROOT DRIVE's busy percent
+// carries its own, higher bars, 60 amber and 85 red, set clear of the 33.4
+// percent ordinary background busy the round-14 idle capture measured on this
+// rig, so an ordinary window never lends the drive half to a cloud wait. Red
+// needs the drive busy past the drive red bar AND the score over its own, on
+// one poll (avg60 is already a sixty-second window); amber needs both halves
+// over their amber bars for DISK_SUSTAIN_POLLS consecutive polls. Pressure
+// alone never raises the code, and neither does a drive busy with nobody
+// waiting on it: the band is the milder of the two readings, because waiting
+// is what a stall is.
 var DISK_AMBER_AT = 10;
 var DISK_RED_AT = 25;
+var DISK_DRIVE_AMBER_AT = 60;
+var DISK_DRIVE_RED_AT = 85;
 var DISK_SUSTAIN_POLLS = 2;
 // /proc/diskstats is major, minor, name, then the stat fields in the kernel's
 // own order (Documentation/ABI/testing/procfs-diskstats, the 5.5+ layout this
@@ -2104,10 +2109,11 @@ function layerSysCode(units, readable, prev) {
 // could be named at all, and how busy that drive itself was between the last
 // two samples of its own busy time.
 //
-// The band needs BOTH halves, each at or over the same bar (the captain's
-// 2026-12-11 ruling, and the reason C3998 was wrong the way it fired): the root
-// drive's own busy percent AND the machine's IO stall score. A score over the
-// bar with the drive idle raises nothing - that is what a slow cloud, network or
+// The band needs BOTH halves, each at or over its own bar (the captain's
+// 2026-12-11 rulings, and the reason C3998 was wrong the way it fired): the root
+// drive's own busy percent past the drive bars AND the machine's IO stall score
+// past the pressure bars. A score over the bar with the drive idle raises
+// nothing - that is what a slow cloud, network or
 // fuse mount looks like from the kernel's chair, and Quattro Dash ships no
 // verified-down mount monitor that could honestly call it anything else. A drive
 // pegged while the score stays low raises nothing either: a stall is waiting,
@@ -2152,7 +2158,8 @@ function diskSysCode(psi, readable, drive, prev, nowMs) {
       next: carried(),
       entry: sysCode("disk", SYS_SUBJECTS.disk, 1, issue, SYS_STATUS.unknown, SYS_FIX.moderate,
         { someAvg60: v, device: device, source: d.source === undefined ? null : d.source,
-          busyPct: busy, reason: reason, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT,
+          busyPct: busy, reason: reason, pressureAmberAt: DISK_AMBER_AT, pressureRedAt: DISK_RED_AT,
+          driveAmberAt: DISK_DRIVE_AMBER_AT, driveRedAt: DISK_DRIVE_RED_AT,
           amberRuns: null }),
     };
   }
@@ -2176,8 +2183,8 @@ function diskSysCode(psi, readable, drive, prev, nowMs) {
   if (reason === "not-sampled-yet") return { next: carried(), entry: null };
   if (busy === null)
     return unknownRow(label + " busy unknown, the busy sample is unusable.", "busy-unusable");
-  const overRed = busy >= DISK_RED_AT && v >= DISK_RED_AT;
-  const overAmber = busy >= DISK_AMBER_AT && v >= DISK_AMBER_AT;
+  const overRed = busy >= DISK_DRIVE_RED_AT && v >= DISK_RED_AT;
+  const overAmber = busy >= DISK_DRIVE_AMBER_AT && v >= DISK_AMBER_AT;
   if (overRed) {
     const runStartMs = memory.runStartMs !== null ? memory.runStartMs : now;
     return {
@@ -2186,7 +2193,8 @@ function diskSysCode(psi, readable, drive, prev, nowMs) {
         label + " stalls: " + busy.toFixed(1) + "% busy, IO pressure " + v.toFixed(1) + " over the red bar.",
         SYS_STATUS.severe, ackFix(SYS_FIX.severe),
         { someAvg60: v, device: device, source: d.source === undefined ? null : d.source,
-          busyPct: busy, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT,
+          busyPct: busy, pressureAmberAt: DISK_AMBER_AT, pressureRedAt: DISK_RED_AT,
+          driveAmberAt: DISK_DRIVE_AMBER_AT, driveRedAt: DISK_DRIVE_RED_AT,
           amberRuns: memory.amberRuns, runStartMs: runStartMs }),
     };
   }
@@ -2201,7 +2209,8 @@ function diskSysCode(psi, readable, drive, prev, nowMs) {
         label + " stalls: " + busy.toFixed(1) + "% busy, IO pressure " + v.toFixed(1) + " held " + runs + " polls.",
         SYS_STATUS.moderate, ackFix(SYS_FIX.moderate),
         { someAvg60: v, device: device, source: d.source === undefined ? null : d.source,
-          busyPct: busy, amberAt: DISK_AMBER_AT, redAt: DISK_RED_AT,
+          busyPct: busy, pressureAmberAt: DISK_AMBER_AT, pressureRedAt: DISK_RED_AT,
+          driveAmberAt: DISK_DRIVE_AMBER_AT, driveRedAt: DISK_DRIVE_RED_AT,
           amberRuns: runs, runStartMs: runStartMs }),
     };
   }

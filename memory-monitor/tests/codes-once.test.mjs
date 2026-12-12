@@ -254,11 +254,12 @@ test("the sustained families key on the condition's own start, not on now", () =
   assert.equal(Quattro.seenSuppressed(Quattro.codeOccurrenceOf(ramAt(1300000)), record), false,
     "pressure that released and re-crossed is a new occurrence");
 
-  // The disk half needs both halves over the bar, so the drive side is pinned
-  // busy here and the run identity (the detail's runStartMs) is what carries the
-  // occurrence, unchanged by round 14's root-drive rule.
+  // The disk half needs both halves over their bars, so the drive side is pinned
+  // busy over its own red bar here and the run identity (the detail's
+  // runStartMs) is what carries the occurrence, unchanged by round 14's
+  // root-drive rule.
   const diskDrive = () => ({ resolved: true, device: "nvme2n1", kname: "nvme2n1", type: "disk",
-    source: null, busyPct: 60, reason: null, sample: null });
+    source: null, busyPct: 90, reason: null, sample: null });
   const disk = Quattro.diskSysCode({ readable: true, someAvg60: 30 }, true, diskDrive(), { amberRuns: 0 }, 5000);
   assert.notEqual(disk.entry, null);
   assert.equal(disk.entry.alert.detail.runStartMs, 5000, "the disk detail carries the run's start");

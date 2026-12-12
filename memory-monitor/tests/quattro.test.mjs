@@ -839,14 +839,14 @@ const driveUnknown = (reason, device) => ({
 
 test("DISK: over the red bar is severe on one poll, and names the root drive", () => {
   const step = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-red.txt")), true,
-    driveBusy(62.4), { amberRuns: 0 }, 5000);
+    driveBusy(88.0), { amberRuns: 0 }, 5000);
   assert.notEqual(step.entry, null);
   assert.equal(step.entry.sev, "r");
   assert.equal(step.entry.band, 2);
-  assert.equal(step.entry.issue, "Root drive nvme2n1 stalls: 62.4% busy, IO pressure 31.4 over the red bar.");
+  assert.equal(step.entry.issue, "Root drive nvme2n1 stalls: 88.0% busy, IO pressure 31.4 over the red bar.");
   assert.equal(step.entry.fix, "agent has the crash pattern and is processing now. right-click clears the code, and it stays cleared until new evidence arrives.");
   assert.equal(step.entry.alert.detail.someAvg60, 31.4);
-  assert.equal(step.entry.alert.detail.busyPct, 62.4);
+  assert.equal(step.entry.alert.detail.busyPct, 88);
   assert.equal(step.entry.alert.detail.device, "nvme2n1");
 });
 
@@ -884,15 +884,15 @@ test("DISK: the milder half sets the band, never the louder one", () => {
 test("DISK: the amber bar needs the sustain, one poll alone lights nothing", () => {
   let prev = { amberRuns: 0 };
   let step = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-amber.txt")), true,
-    driveBusy(14.2), prev, 5000);
+    driveBusy(70.0), prev, 5000);
   assert.equal(step.entry, null, "one poll at 12.55 is not sustained yet");
   assert.equal(step.next.amberRuns, 1);
   step = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-amber.txt")), true,
-    driveBusy(14.2), step.next, 7000);
+    driveBusy(70.0), step.next, 7000);
   assert.notEqual(step.entry, null);
   assert.equal(step.entry.sev, "a");
   assert.equal(step.entry.band, 1);
-  assert.equal(step.entry.issue, "Root drive nvme2n1 stalls: 14.2% busy, IO pressure 12.6 held 2 polls.");
+  assert.equal(step.entry.issue, "Root drive nvme2n1 stalls: 70.0% busy, IO pressure 12.6 held 2 polls.");
   assert.equal(step.entry.fix, "click to send crash pattern to agent. right-click clears the code, and it stays cleared until new evidence arrives.");
 });
 
@@ -904,23 +904,27 @@ test("DISK: a poll under the bar resets the run", () => {
   assert.equal(step.next.amberRuns, 0);
   // And the red crossing resets the amber run behind it.
   step = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-red.txt")), true,
-    driveBusy(40.0), { amberRuns: 3 }, 5000);
+    driveBusy(90.0), { amberRuns: 3 }, 5000);
   assert.equal(step.next.amberRuns, 0);
 });
 
-test("DISK: the first-cut bars sit at 10 amber and 25 red, at and over, on BOTH halves", () => {
+test("DISK: the pressure bars sit at 10 amber and 25 red, the drive's own at 60 and 85", () => {
   assert.equal(Quattro.DISK_AMBER_AT, 10);
   assert.equal(Quattro.DISK_RED_AT, 25);
+  assert.equal(Quattro.DISK_DRIVE_AMBER_AT, 60);
+  assert.equal(Quattro.DISK_DRIVE_RED_AT, 85);
   assert.equal(Quattro.DISK_SUSTAIN_POLLS, 2);
   const at = (v, busy, prev) => Quattro.diskSysCode({ readable: true, someAvg60: v }, true,
     driveBusy(busy), prev, 5000);
-  assert.equal(at(9.9, 50, { amberRuns: 0 }).entry, null);
-  assert.equal(at(50, 9.9, { amberRuns: 0 }).entry, null, "a busy drive under the pressure bar is no code");
-  assert.equal(at(10.0, 10.0, { amberRuns: 1 }).entry.issue, "Root drive nvme2n1 stalls: 10.0% busy, IO pressure 10.0 held 2 polls.", "exactly 10 counts on both halves, and the run holds");
-  assert.equal(at(10.0, 9.9, { amberRuns: 1 }).entry, null, "9.9% busy is under the amber bar");
-  assert.equal(at(24.9, 50, { amberRuns: 0 }).entry, null);
-  assert.equal(at(25.0, 25.0, { amberRuns: 5 }).entry.sev, "r", "exactly 25 is the red bar");
-  assert.equal(at(24.9, 99.9, { amberRuns: 9 }).entry.band, 1, "24.9 stays amber however long the run and however busy the drive");
+  assert.equal(at(9.9, 70, { amberRuns: 0 }).entry, null);
+  assert.equal(at(50, 59.9, { amberRuns: 0 }).entry, null, "a busy drive under its own amber bar is no code at any pressure");
+  assert.equal(at(10.0, 60.0, { amberRuns: 1 }).entry.issue, "Root drive nvme2n1 stalls: 60.0% busy, IO pressure 10.0 held 2 polls.", "exactly 10 pressure and 60 busy counts on both halves, and the run holds");
+  assert.equal(at(10.0, 59.9, { amberRuns: 1 }).entry, null, "59.9% busy is under the drive amber bar");
+  assert.equal(at(24.9, 70, { amberRuns: 0 }).entry, null);
+  assert.equal(at(25.0, 85.0, { amberRuns: 5 }).entry.sev, "r", "exactly 25 pressure and 85 busy is the red bar");
+  assert.equal(at(24.9, 99.9, { amberRuns: 9 }).entry.band, 1, "24.9 pressure stays amber however long the run and however busy the drive");
+  assert.equal(at(99.9, 84.9, { amberRuns: 9 }).entry.band, 1, "84.9% busy stays amber however high the pressure");
+  assert.equal(at(99.9, 33.4, { amberRuns: 9 }).entry, null, "the rig's measured ordinary background busy is under the drive amber bar at any pressure");
 });
 
 test("DISK: an unresolvable root drive is the unknown row, never a red", () => {
@@ -1648,9 +1652,9 @@ test("the language rule holds over every string the popup copy can produce", () 
     source: "/dev/nvme2n1p2[/@]", busyPct: busy, reason: null,
     sample: { device: "nvme2n1", atMs: 5000, ioTicksMs: 1000 } });
   const langDiskRed = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-red.txt")), true,
-    langDrive(62.4), { amberRuns: 0 }, 5000).entry;
+    langDrive(88.0), { amberRuns: 0 }, 5000).entry;
   const langDiskAmber = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-amber.txt")), true,
-    langDrive(14.2), { amberRuns: 1 }, 5000).entry;
+    langDrive(70.0), { amberRuns: 1 }, 5000).entry;
   texts.push(langDiskRed.issue, langDiskRed.status, langDiskRed.fix,
     langDiskAmber.issue, langDiskAmber.status, langDiskAmber.fix,
     Quattro.diskSysCode({ readable: false, someAvg60: null }, false, null, null, 5000).entry.issue,

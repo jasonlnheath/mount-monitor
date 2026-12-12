@@ -298,10 +298,14 @@ calibrated curves, codes watch discrete faults):
   a crypt container all end at one drive, `nvme2n1` on the rig — and that drive's
   own busy time (`/proc/diskstats` field 13, `io_ticks`, milliseconds with a
   request in flight) becomes a percent of the wall time between two samples. The
-  band is the **milder** of the two halves: the drive's busy percent and the
-  kernel's IO stall score (`some avg60` from `/proc/pressure/io`) both at or over
-  10 for two consecutive polls light amber, both at or over 25 light red on one
-  poll. Machine-wide pressure with the root drive idle raises nothing at all —
+  band is the **milder** of the two halves, each judged against its own bars:
+  the drive at or over 60 percent busy together with the kernel's IO stall score
+  (`some avg60` from `/proc/pressure/io`) at or over 10 lights amber on two
+  consecutive polls, the drive at or over 85 with the score at or over 25 lights
+  red on one poll. The drive's own bars sit clear of this rig's measured ordinary
+  background busy — 33.4 percent over the idle capture's own window — so an
+  ordinary window never lends the drive half to a cloud wait. Machine-wide
+  pressure with the root drive idle raises nothing at all —
   `/proc/pressure/io` is a machine-wide score that counts every mount, so a
   wedged rclone, sshfs, NFS, CIFS or FUSE mount is a wait on someone else's disk,
   and that is not this signal. A root drive pegged while the stall score stays
@@ -311,8 +315,9 @@ calibrated curves, codes watch discrete faults):
   never a red, and a loop, zram, NBD or ram-device "disk" is not a physical drive
   and gets no drive half at all. The named drive appears in the row, the hover
   (`Drive: root drive nvme2n1, 40.0% busy, io pressure avg60 31.4`), the
-  diagnosis and the note. These bars are honest first cuts, revisited when
-  calibration exists. Swap stays the predictive gauge tripwire it is; DISK is the
+  diagnosis and the note. The pressure bars are honest first cuts; the drive's
+  own bars are set above the measured background, not guessed. Swap stays the
+  predictive gauge tripwire it is; DISK is the
   present-tense stall code, and it is the physical drive's own.
 
 Round 11 adds two families. The first answers the night the machine wedged and
