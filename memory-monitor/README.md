@@ -697,10 +697,10 @@ machine's space-less twin on another disk, in either row order, a volume whose
 own name carries brackets keyed by that whole name and never by the prefix in
 front of them (which is a different volume's name — alone and with findmnt's
 trailing `[/@]` annotation on top, in either row order, the annotation being
-everything from the first `[/` to the end so the rig's own annotated source,
-and one whose subvolume name holds unbalanced brackets, still keys the
-partition and resolves the drive, and a bracketed name that matches no row
-degrades to `device-unresolved`), and the busy
+everything from the first `[/` to the end, so the rig's own annotated source
+still keys the partition, and one whose subvolume name holds unbalanced
+brackets still keys the partition and resolves the drive, and a bracketed
+name that matches no row degrades to `device-unresolved`), and the busy
 window measured between the two diskstats READS rather than between two cycle
 commits (a slow cycle followed by a prompt one reads 30 percent and not 100, a
 prompt cycle followed by a slow commit does not hide a drive pegged at 90, and a
