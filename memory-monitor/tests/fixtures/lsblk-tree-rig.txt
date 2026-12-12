@@ -1,24 +1,24 @@
-loop0     loop0     loop 
-loop1     loop1     loop 
-loop2     loop2     loop 
-sda       sda       disk 
-sda1      sda1      part sda
-sdb       sdb       disk 
-sdb1      sdb1      part sdb
-sr0       sr0       rom  
-zram0     zram0     disk 
-nvme1n1   nvme1n1   disk 
-nvme2n1   nvme2n1   disk 
-nvme0n1   nvme0n1   disk 
-nvme0n1p1 nvme0n1p1 part nvme0n1
-nvme1n1p1 nvme1n1p1 part nvme1n1
-nvme0n1p2 nvme0n1p2 part nvme0n1
-nvme1n1p2 nvme1n1p2 part nvme1n1
-nvme0n1p3 nvme0n1p3 part nvme0n1
-nvme1n1p3 nvme1n1p3 part nvme1n1
-nvme1n1p4 nvme1n1p4 part nvme1n1
-nvme0n1p4 nvme0n1p4 part nvme0n1
-nvme1n1p5 nvme1n1p5 part nvme1n1
-nvme1n1p6 nvme1n1p6 part nvme1n1
-nvme2n1p1 nvme2n1p1 part nvme2n1
-nvme2n1p2 nvme2n1p2 part nvme2n1
+KNAME="loop0" NAME="loop0" TYPE="loop" PKNAME=""
+KNAME="loop1" NAME="loop1" TYPE="loop" PKNAME=""
+KNAME="loop2" NAME="loop2" TYPE="loop" PKNAME=""
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="sda1" NAME="sda1" TYPE="part" PKNAME="sda"
+KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""
+KNAME="sdb1" NAME="sdb1" TYPE="part" PKNAME="sdb"
+KNAME="sr0" NAME="sr0" TYPE="rom" PKNAME=""
+KNAME="zram0" NAME="zram0" TYPE="disk" PKNAME=""
+KNAME="nvme1n1" NAME="nvme1n1" TYPE="disk" PKNAME=""
+KNAME="nvme1n1p1" NAME="nvme1n1p1" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme1n1p2" NAME="nvme1n1p2" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme1n1p3" NAME="nvme1n1p3" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme1n1p4" NAME="nvme1n1p4" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme1n1p5" NAME="nvme1n1p5" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme1n1p6" NAME="nvme1n1p6" TYPE="part" PKNAME="nvme1n1"
+KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk" PKNAME=""
+KNAME="nvme2n1p1" NAME="nvme2n1p1" TYPE="part" PKNAME="nvme2n1"
+KNAME="nvme2n1p2" NAME="nvme2n1p2" TYPE="part" PKNAME="nvme2n1"
+KNAME="nvme0n1" NAME="nvme0n1" TYPE="disk" PKNAME=""
+KNAME="nvme0n1p1" NAME="nvme0n1p1" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme0n1p2" NAME="nvme0n1p2" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme0n1p3" NAME="nvme0n1p3" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme0n1p4" NAME="nvme0n1p4" TYPE="part" PKNAME="nvme0n1"

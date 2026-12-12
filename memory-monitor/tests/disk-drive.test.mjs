@@ -14,7 +14,7 @@
 //
 // Fixtures. root-source-rig.txt, lsblk-tree-rig.txt and the four
 // diskstats-rig-*.txt files are real captures from the rig: findmnt -n -o
-// SOURCE /, lsblk -n -l -o KNAME,NAME,TYPE,PKNAME, and whole reads of
+// SOURCE /, lsblk -P -o KNAME,NAME,TYPE,PKNAME, and whole reads of
 // /proc/diskstats. The busy pair brackets one O_DIRECT read of a real 324 MB
 // file, wall window measured at 134 ms, which moved nvme2n1's io_ticks by 77 ms
 // and its weighted pair by 85 ms while every other disk in the file stayed
@@ -26,7 +26,10 @@
 // diskstats-quiet-a.txt and diskstats-quiet-b.txt are the rig's own rows with
 // only nvme2n1's busy field changed, to express a drive that is quiet right now.
 // The lvm, crypt, raid, loop, nbd and virtio trees are shape-true stand-ins for
-// storage this rig does not have.
+// storage this rig does not have, and so are the name-shadow tree (a volume whose
+// human name is another row's kernel name), the net tree (rbd, drbd, AoE and an
+// nbd a ceph client named after its monitor) and the mapper-spaced tree (a dm
+// volume named with a space in it, which only pairs output can carry).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -45,10 +48,11 @@ const POLL_MS = 2000; // the watch-lane interval round 8 settled on
 
 // Rewrite one diskstats row's busy field, against the rig's real rows, so a
 // test can ask for a drive that was busy for a chosen number of milliseconds.
-function statsWithBusy(text, ioTicks) {
+function statsWithBusy(text, ioTicks, device) {
+  const want = device === undefined ? "nvme2n1" : device;
   return String(text).split("\n").map(line => {
     const parts = line.trim().split(/\s+/);
-    if (parts[2] !== "nvme2n1") return line;
+    if (parts[2] !== want) return line;
     // A row this file is meant to refuse stays refused: rewriting a field that
     // is not a number, or padding a row that is too short, would turn a broken
     // fixture into a readable one.
@@ -74,6 +78,7 @@ function widget(opts) {
   const self = {
     at: o.at0 === undefined ? T0 : o.at0,
     ioTicks: o.ioTicks === undefined ? RIG_IO_TICKS : o.ioTicks,
+    device: o.device === undefined ? "nvme2n1" : o.device,
     statsOk: o.statsOk === undefined ? true : o.statsOk,
     prev: null,
     drive: null,
@@ -86,7 +91,7 @@ function widget(opts) {
       self.at += stepMs === undefined ? POLL_MS : stepMs;
       self.ioTicks += busyMs;
       self.drive = Quattro.rootDriveSample(source, sourceOk, tree, treeOk,
-        statsWithBusy(stats, self.ioTicks), self.statsOk, self.prev, self.at);
+        statsWithBusy(stats, self.ioTicks, self.device), self.statsOk, self.prev, self.at);
       const out = Quattro.diskSysCode(psi === null || psi === undefined
         ? { someAvg60: null } : { someAvg60: psi }, psi !== null && psi !== undefined
         ? true : false, self.drive, self.prev, self.at);
@@ -100,7 +105,7 @@ function widget(opts) {
       self.at += stepMs === undefined ? POLL_MS : stepMs;
       self.ioTicks += busyMs;
       self.drive = Quattro.rootDriveSample(source, sourceOk, tree, treeOk,
-        statsWithBusy(stats, self.ioTicks), self.statsOk, self.prev, self.at);
+        statsWithBusy(stats, self.ioTicks, self.device), self.statsOk, self.prev, self.at);
       self.prev = self.drive.sample === null ? self.prev : { sample: self.drive.sample };
       return self.drive;
     },
@@ -124,7 +129,7 @@ function twoPoll(busyMs, windowMs, opts) {
 test("the three root-drive reads are typed argvs, and none of them opens a mount", () => {
   same(Quattro.diskstatsArgs(), ["cat", "/proc/diskstats"]);
   same(Quattro.rootSourceArgs(), ["findmnt", "-n", "-o", "SOURCE", "/"]);
-  same(Quattro.blockTreeArgs(), ["lsblk", "-n", "-l", "-o", "KNAME,NAME,TYPE,PKNAME"]);
+  same(Quattro.blockTreeArgs(), ["lsblk", "-P", "-o", "KNAME,NAME,TYPE,PKNAME"]);
   for (const argv of [Quattro.diskstatsArgs(), Quattro.rootSourceArgs(), Quattro.blockTreeArgs()]) {
     for (const arg of argv) {
       // No shell, no redirect, no pipe, no quoting, no command substitution:
@@ -146,9 +151,14 @@ test("the three root-drive reads are typed argvs, and none of them opens a mount
   for (const bad of ["SIZE", "USED", "FREE", "FSTYPE", "LABEL", "UUID"]) {
     assert.ok(columns.indexOf(bad) < 0, `the root source read must never ask for ${bad}`);
   }
-  // lsblk is asked flat, no header row, for the four columns the walk needs.
+  // lsblk is asked in pairs output for the four fields the walk needs, the way
+  // mount-monitor asks it: pairs quotes every value, so a volume name containing a
+  // space stays one value instead of breaking one row into the wrong tokens, and an
+  // empty PKNAME stays an empty PKNAME. -n cannot be combined with -P, and pairs
+  // output has no header row.
   const tree = Quattro.blockTreeArgs().join(" ");
-  assert.ok(tree.indexOf(" -n ") > 0, "lsblk must be asked with no header row");
+  assert.ok(tree.indexOf(" -P ") > 0, "lsblk must be asked in pairs output");
+  assert.ok(tree.indexOf(" -n ") < 0, "pairs output has no header row to suppress");
   for (const needed of ["KNAME", "NAME", "TYPE", "PKNAME"]) {
     assert.ok(tree.indexOf(needed) > 0, `the device read must name ${needed}`);
   }
@@ -256,7 +266,7 @@ test("a mount source cannot write its own name into the drive name", () => {
   }
 });
 
-test("parseBlockTree reads the flat device table, and skips rows that are not devices", () => {
+test("parseBlockTree reads the device table, and skips rows that are not devices", () => {
   const rows = Quattro.parseBlockTree(RIG_TREE);
   assert.ok(rows.length >= 20, "the rig's own device table must parse");
   const byKname = {};
@@ -275,6 +285,22 @@ test("parseBlockTree reads the flat device table, and skips rows that are not de
   same(junk, [{ kname: "ok-row", name: "ok-row", type: "disk", pkname: null }]);
   assert.equal(Quattro.parseBlockTree("").length, 0);
   assert.equal(Quattro.parseBlockTree(null).length, 0);
+  // A pairs row this read did not ask for is not a device row.
+  assert.equal(Quattro.parseBlockTree('FOO="bar" NAME="sda"\n# a capture comment\n\n').length, 0);
+  // A hostile human name cannot become the row's identity: the row survives on its
+  // own KNAME, and the name it reports is that KNAME.
+  same(Quattro.parseBlockTree('KNAME="dm-0" NAME="x; rm -rf /" TYPE="lvm" PKNAME="sda5"')[0],
+    { kname: "dm-0", name: "dm-0", type: "lvm", pkname: "sda5" });
+  same(Quattro.parseBlockTree('KNAME="dm-0" NAME="a" TYPE="lvm" PKNAME="sda5"; rm')[0],
+    { kname: "dm-0", name: "a", type: "lvm", pkname: "sda5" });
+  // The tolerated flat shape is read only when its columns line up: a volume named
+  // with a space in it is five tokens where four belong, and reading it anyway is
+  // how a raw table turns the second word of a name into a TYPE of "disk".
+  assert.equal(Quattro.parseBlockTree("dm-9 my disk crypt sda2\n").length, 0);
+  assert.equal(Quattro.parseBlockTree("dm-9 my-disk crypt sda2 extra\n").length, 0);
+  // Pairs output is what the live read produces, and a capture comment is not a row.
+  const pairs = Quattro.parseBlockTree(fixture("lsblk-tree-name-shadow.txt"));
+  assert.equal(pairs.length, 5, "the comments around a capture are not device rows");
 });
 
 test("rootDriveOf walks the parent chain to the whole drive, and stops at one", () => {
@@ -351,6 +377,133 @@ test("rootDriveOf walks the parent chain to the whole drive, and stops at one", 
   assert.equal(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("loop0 nvme2n1 loop \n")), null);
   same(Quattro.rootDriveOf("nvme2n1", Quattro.parseBlockTree("nvme2n1 nvme2n1 disk \n")),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 0 });
+});
+
+// ---------------------------------------------------------------------------
+// The second look's four defects, each with the case that found it
+// ---------------------------------------------------------------------------
+
+test("a row's human NAME never shadows another row's kernel KNAME", () => {
+  // A LUKS header, an md array's name and an LVM logical volume name are all
+  // written by whoever made the volume, and lsblk prints them in NAME while the
+  // kernel's own name sits in KNAME. A volume labelled with the name of a real
+  // partition is the trap: a parser that indexed NAME and KNAME as it went would
+  // let the label own the key, and a root mounted on the real partition would walk
+  // the LABEL's chain onto another disk entirely - here /dev/nvme2n1p2 resolving to
+  // sda, on a disk this machine's root is not on at all.
+  const tree = Quattro.parseBlockTree(fixture("lsblk-tree-name-shadow.txt"));
+  same(Quattro.rootDriveOf("nvme2n1p2", tree),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
+  // The imposter row is still itself when its own KNAME is asked for, and it still
+  // honest: it walks to the disk its own parent sits on.
+  same(Quattro.rootDriveOf("dm-7", tree),
+    { device: "sda", name: "sda", type: "disk", hops: 2 });
+  // The other shape of the same trap: the label owns the name of the whole disk the
+  // volume's own parent chain climbs through. A root mounted directly on /dev/sdb
+  // is that disk, not a cycle and not a walk into the volume that imitated it.
+  const shadow2 = Quattro.parseBlockTree([
+    'KNAME="dm-3" NAME="sdb" TYPE="crypt" PKNAME="sdb1"',
+    'KNAME="sdb1" NAME="sdb1" TYPE="part" PKNAME="sdb"',
+    'KNAME="sdb" NAME="sdb" TYPE="disk" PKNAME=""',
+  ].join("\n"));
+  same(Quattro.rootDriveOf("sdb", shadow2),
+    { device: "sdb", name: "sdb", type: "disk", hops: 0 });
+  // A volume may be named after something Object.prototype already answers for.
+  // The index is built with no inherited keys, so __proto__ is a volume name and a
+  // name the table was never asked about still names no drive.
+  const proto = Quattro.parseBlockTree([
+    'KNAME="dm-4" NAME="__proto__" TYPE="crypt" PKNAME="nvme2n1p2"',
+    fixture("lsblk-tree-rig.txt"),
+  ].join("\n"));
+  same(Quattro.rootDriveOf("__proto__", proto),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 2 });
+  same(Quattro.rootDriveOf("nvme2n1p2", proto),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
+  for (const inherited of ["toString", "constructor", "hasOwnProperty", "valueOf"]) {
+    assert.equal(Quattro.rootDriveOf(inherited, proto), null,
+      `${inherited} is an inherited answer, not a device row`);
+  }
+  // And end to end: the root the rig actually has is measured as the rig's own
+  // drive even with an imposter row listed above it.
+  const w = widget({ tree: fixture("lsblk-tree-name-shadow.txt") + fixture("lsblk-tree-rig.txt") });
+  const sample = w.sample(0, 0);
+  assert.equal(sample.device, "nvme2n1", "the shadow row never names the root drive");
+});
+
+test("a network or mirrored block device is not a physical root drive", () => {
+  // lsblk calls all of these TYPE disk. A kernel that exports a remote or mirrored
+  // volume as a block device has no reason to say so in the TYPE column, and an
+  // rbd, drbd or AoE root mount is exactly the remote wait this code must not blame
+  // on the machine's own drive. The kernel's own names are rbdN, drbdN and aoeN.
+  for (const name of ["rbd0", "rbd0p1", "drbd0", "drbd1", "aoe0", "nbd0", "loop0", "zram0",
+    "ram0", "mtdblock0", "ubiblock0"]) {
+    assert.equal(Quattro.isPhysicalDriveName(name), false, `${name} is not physical media`);
+  }
+  for (const name of ["nvme2n1", "sda", "vda", "xvda", "mmcblk0", "md127"]) {
+    assert.equal(Quattro.isPhysicalDriveName(name), true, `${name} is a drive name`);
+  }
+  const tree = Quattro.parseBlockTree(fixture("lsblk-tree-net.txt"));
+  for (const name of ["rbd0", "rbd0p1", "drbd0", "drbd0p1", "aoe0", "nbd1"]) {
+    assert.equal(Quattro.rootDriveOf(name, tree), null, `${name} names no physical drive`);
+  }
+  // The deny-list is about the device, not about the table: a real drive in the same
+  // capture still resolves.
+  same(Quattro.rootDriveOf("nvme2n1p2", tree),
+    { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
+  // End to end: an rbd root, machine IO pressure far over the machine's own red bar,
+  // and the drive half never corroborates it. Nothing fires and the row says it is
+  // unknown rather than naming a drive.
+  const w = widget({ source: fixture("root-source-rbd.txt"), tree: fixture("lsblk-tree-net.txt"),
+    stats: fixture("diskstats-no-root.txt") });
+  const first = w.sample(0, 0);
+  assert.equal(first.resolved, false);
+  assert.equal(first.reason, "device-unresolved");
+  w.poll(1900, POLL_MS, 45.0);
+  const held = w.poll(1900, POLL_MS, 45.0);
+  assert.equal(held.entry.band, 1, "an unknown drive half is the caution row, never a red");
+  assert.equal(held.entry.sev, "a");
+  assert.equal(held.entry.issue, "Root drive unknown, its device could not be resolved.");
+  assert.equal(held.entry.alert.detail.device, null);
+  assert.equal(held.next.amberRuns, 0, "pressure with no physical root drive sustains nothing");
+  assert.equal(w.drive.reason, "device-unresolved");
+});
+
+test("a device-mapper name findmnt escaped is still the root drive", () => {
+  // findmnt hex-escapes every byte outside printable ASCII, so a dm, LVM or md volume
+  // whose own name contains a space prints as /dev/mapper/my\x20disk. Kept escaped,
+  // the name is not a legal device name, the source is reported as a root that is not
+  // on a physical drive at all, and the drive behind it is never measured.
+  same(Quattro.parseRootSource(fixture("root-source-mapper-spaced.txt")),
+    { name: "my disk", shown: "/dev/mapper/my\\x20disk" });
+  // A non-ASCII name arrives as a run of escaped bytes and decodes as one run, the
+  // way mount-monitor's unescapeFindmnt reads every column it splits.
+  same(Quattro.parseRootSource("/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid\n"),
+    { name: "亜舟 raid", shown: "/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid" });
+  // The escaped form is what the record keeps, so the diagnosis shows what findmnt
+  // printed rather than a string this file invented. Undoing the escape first is
+  // also what lets the validator see the character the escape was hiding: an
+  // escaped dollar sign is a dollar sign, and names no drive.
+  const rows = Quattro.parseBlockTree(fixture("lsblk-tree-mapper-spaced.txt"));
+  same(Quattro.rootDriveOf("my disk", rows),
+    { device: "sda", name: "sda", type: "disk", hops: 2 });
+  same(Quattro.parseRootSource("/dev/mapper/x\\x24(id)\n"), { name: null, shown: null });
+  same(Quattro.parseRootSource("/dev/mapper/real\\x20volume\\x20name\n"),
+    { name: "real volume name", shown: "/dev/mapper/real\\x20volume\\x20name" });
+  // End to end on the real chain: the drive behind the escaped name is resolved,
+  // measured, and named.
+  const w = widget({ source: fixture("root-source-mapper-spaced.txt"),
+    tree: fixture("lsblk-tree-mapper-spaced.txt"), stats: fixture("diskstats-no-root.txt"),
+    device: "sda", ioTicks: 2539 });
+  const baseline = w.sample(0, 0);
+  assert.equal(baseline.resolved, true, "an escaped mapper name is a block device");
+  assert.equal(baseline.device, "sda");
+  assert.equal(baseline.reason, "not-sampled-yet");
+  w.poll(1300, POLL_MS, 12.6);
+  const held = w.poll(1300, POLL_MS, 12.6);
+  assert.equal(w.drive.busyPct, 65);
+  assert.equal(held.entry.band, 1);
+  assert.equal(held.entry.issue,
+    "Root drive sda stalls: 65.0% busy, IO pressure 12.6 held 2 polls.");
 });
 
 test("rootDriveLabel never prints a name it did not validate", () => {

@@ -1,7 +1,7 @@
-loop0      loop0      loop 
-sda        sda        disk 
-sda1       sda1       part sda
-sda2       sda2       part sda
-sda5       sda5       part sda
-dm-0       vg--root   lvm sda5
-dm-1       vg--swap   lvm sda5
+KNAME="loop0" NAME="loop0" TYPE="loop" PKNAME=""
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="sda1" NAME="sda1" TYPE="part" PKNAME="sda"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sda5" NAME="sda5" TYPE="part" PKNAME="sda"
+KNAME="dm-0" NAME="vg--root" TYPE="lvm" PKNAME="sda5"
+KNAME="dm-1" NAME="vg--swap" TYPE="lvm" PKNAME="sda5"

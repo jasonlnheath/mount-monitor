@@ -1,0 +1,11 @@
+# Shape-true stand-in for a device-mapper volume whose own name contains a
+# space. Pairs output is the only shape that can carry it: a raw lsblk column
+# table splits the same row into five tokens and the TYPE and PKNAME columns
+# shift onto the wrong value. A name with a space in it needs a dm setup to
+# build, which needs root and a disk, so this capture is shape-true rather than
+# measured on the rig.
+KNAME="dm-9" NAME="my disk" TYPE="crypt" PKNAME="sda2"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="nvme2n1" NAME="nvme2n1" TYPE="disk" PKNAME=""
+KNAME="nvme2n1p2" NAME="nvme2n1p2" TYPE="part" PKNAME="nvme2n1"

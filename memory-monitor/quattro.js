@@ -1418,18 +1418,19 @@ var DISK_SUSTAIN_POLLS = 2;
 // the discard and flush fields. io_ticks is the 13th token on the row (index
 // 12): the milliseconds that device had at least one request in flight. Every
 // other field counts requests or sectors, or sums per-request latency across
-// concurrent requests, which is not what a busy drive means. Confirmed on the
-// rig, not assumed: a 177 ms O_DIRECT read burst moved index 12 by 163 ms and
-// index 13 by 2148 ms (weighted, concurrency-scaled), left the write fields
-// alone, and index 11 (requests in progress) was 16 at the sample instant and
-// 0 again after. The invariant this file reads rows on is the device relation,
-// proved on the rig's own capture: a whole disk's busy time is at least any
-// partition on it's. The weighted field is required to be there and to be a
-// number, and is never compared against the busy time: this rig's own zram0 row
-// reads 23780 busy against 15257 weighted and its nvme1n1p6 row 1 against 0,
-// so a weighted-below-busy check would throw away genuine kernel rows. A row
-// too short to carry the pair, or whose busy time is not a number, is skipped
-// rather than read as zero: a device this file cannot read is unknown, not idle.
+// concurrent requests, which is not what a busy drive means. Confirmed on the rig,
+// not assumed, against the captures committed with these tests: the busy pair
+// brackets one O_DIRECT read of a real 324 MB file whose wall window was measured
+// at 134 ms, and it moved index 12 by 77 ms and index 13 by 85 ms while every
+// write field (index 7, 9 and 10) and index 11 (requests in progress, 0 in both
+// captures) did not move at all. The invariant this file reads rows on is the
+// device relation, proved on the rig's own capture: a whole disk's busy time is
+// at least any partition on it is. The weighted field is required to be there and
+// to be a number, and is never compared against the busy time: this rig's own
+// zram0 row reads 23780 busy against 15257 weighted and its nvme1n1p6 row 1 against 0, so a
+// weighted-below-busy check would throw away genuine kernel rows. A row too
+// short to carry the pair, or whose busy time is not a number, is skipped rather
+// than read as zero: a device this file cannot read is unknown, not idle.
 var DISKSTATS_NAME_AT = 2;
 var DISKSTATS_IO_TICKS_AT = 12;
 var DISKSTATS_WEIGHTED_AT = 13;
@@ -1451,12 +1452,15 @@ var BLOCK_DRIVE_TYPES = ["disk", "md", "linear", "faulty", "multipath"];
 var BLOCK_DRIVE_TYPE_PREFIX = "raid";
 var BLOCK_PARENT_MAX_HOPS = 8;
 // lsblk calls several block devices TYPE disk that are not physical media: a
-// loop image, zram, a network block device, an MTD/UBI flash device, a raw RAM
-// disk. None of them may wear a physical-drive code - a loop-backed image and
-// an nbd mount are exactly the image and remote waits this code must not claim
-// for a drive. The check is on the kernel's own name, not on a label.
+// loop image, zram, a raw RAM disk, an MTD/UBI flash device, and the network and
+// mirrored volumes - nbd, Ceph RBD (rbdN), DRBD (drbdN) and AoE (aoeN). lsblk
+// names every one of them with the kernel's own name in both KNAME and NAME, so
+// the deny-list is on the kernel name and never on a label. None of them may wear
+// a physical-drive code: a loop-backed image and a remote- or mirror-backed
+// volume are exactly the image and remote waits this code must not claim for the
+// machine's own root drive.
 var BLOCK_PSEUDO_PREFIXES = ["loop", "zram", "ram", "brd", "ftl", "fd", "nbd", "ubd",
-  "ubi", "ubiblock", "mtdblock"];
+  "ubi", "ubiblock", "mtdblock", "rbd", "drbd", "aoe"];
 // findmnt prints a FUSE mount's SOURCE as /dev/fuse. That is the FUSE character
 // device, never a drive, and a fuse mount is exactly the remote-style wait this
 // code must not blame a physical root drive for.
@@ -1538,7 +1542,7 @@ function rootSourceArgs() {
 }
 
 function blockTreeArgs() {
-  return ["lsblk", "-n", "-l", "-o", "KNAME,NAME,TYPE,PKNAME"];
+  return ["lsblk", "-P", "-o", "KNAME,NAME,TYPE,PKNAME"];
 }
 
 // --- round 9 parsers. Machine text in, plain records out. Nothing here
@@ -1656,19 +1660,107 @@ function isBlockDeviceName(value) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/.test(s);
 }
 
+// findmnt hex-escapes every byte outside printable ASCII, and the backslash
+// itself, inside its own columns: a device-mapper volume named "my disk" prints
+// as /dev/mapper/my\x20disk. The escape is undone before the name is validated -
+// the same rule mount-monitor's unescapeFindmnt applies to every column it reads
+// - so an escaped space is a space and not an illegal character, and an escaped
+// control character is a control character the validator can actually see. A name
+// that really contains the four characters \x20 arrives as \x5cx32... and stays
+// itself.
+function unescapeFindmnt(text) {
+  const s = String(text === undefined || text === null ? "" : text);
+  if (s.indexOf("\\x") < 0) return s;
+  let out = "";
+  let bytes = null;
+  let i = 0;
+  while (i < s.length) {
+    if (s.charAt(i) === "\\" && s.charAt(i + 1) === "x" &&
+        /^[0-9a-fA-F][0-9a-fA-F]$/.test(s.substring(i + 2, i + 4))) {
+      if (bytes === null) bytes = [];
+      bytes.push(parseInt(s.substring(i + 2, i + 4), 16));
+      i += 4;
+      continue;
+    }
+    if (bytes !== null) { out += utf8Decode(bytes); bytes = null; }
+    out += s.charAt(i);
+    i++;
+  }
+  if (bytes !== null) out += utf8Decode(bytes);
+  return out;
+}
+
+// A run of bytes back into characters, mount-monitor's decoder kept identical: a
+// non-ASCII name is printed as several \xNN and they decode together. This file
+// runs inside QML's JS engine, which has no TextDecoder. A byte sequence that is
+// not valid UTF-8 becomes U+FFFD rather than half a character.
+function utf8Decode(bytes) {
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const b = bytes[i];
+    if (b < 0x80) { out += String.fromCharCode(b); i++; continue; }
+    const extra = b >= 0xf0 ? 3 : (b >= 0xe0 ? 2 : (b >= 0xc0 ? 1 : 0));
+    let cp = b & (0xff >> (extra + 2));
+    let ok = extra > 0;
+    for (let k = 1; ok && k <= extra; k++) {
+      const c = bytes[i + k];
+      if (c === undefined || c < 0x80 || c > 0xbf) ok = false;
+      else cp = (cp << 6) | (c & 0x3f);
+    }
+    i += extra + 1;
+    if (!ok || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) { out += "\ufffd"; continue; }
+    if (cp <= 0xffff) out += String.fromCharCode(cp);
+    else {
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
+  return out;
+}
+
+// lsblk is asked in pairs output, and pairs output backslash-escapes what it
+// quotes. Undo those escapes and nothing else: the values are then validated the
+// same way every other device string is.
+function lsblkUnescape(value) {
+  return String(value === undefined || value === null ? "" : value)
+    .replace(/\\(.)/g, function (all, ch) { return ch; });
+}
+
+// The name is also how a mount source FINDS its row in the device table, and that
+// is a wider allowance than a kernel name is: a device-mapper volume, an LVM
+// logical volume or an md array may be named with a space in it, and the name in
+// lsblk's NAME column is written by whoever made the volume. A label is bounded,
+// printable, and holds none of the characters that would make it a path or a
+// command. It is only ever a key into the table this file just read - the name
+// this file reports, displays and looks up in /proc/diskstats is always a row's
+// validated KNAME.
+var LOOKUP_LABEL_MAX = 96;
+var LOOKUP_LABEL_UNSAFE = /[\u0000-\u001f\u007f-\u009f<>"'`|&;()$\\/*{}\[\]]/;
+
+function isLookupLabel(value) {
+  if (typeof value !== "string") return false;
+  const s = value.trim();
+  if (s.length === 0 || s.length > LOOKUP_LABEL_MAX) return false;
+  return !LOOKUP_LABEL_UNSAFE.test(s);
+}
+
 // findmnt prints a block device's SOURCE as a path under /dev/ (a subvolume
 // mount adds the subvolume in brackets: /dev/nvme2n1p2[/@]; LVM and LUKS come
 // through /dev/mapper/; an md array is /dev/md127). Anything else in that column
 // names no drive: tmpfs, proc, an overlay, a squashfs image, a FUSE mount,
-// sshfs's host:/path, an rclone remote, a loop image file. The device name is
-// the last path component with the suffix stripped, the same strip mount-monitor's
-// deviceOf makes, and it is validated, so a by-uuid link or a hostile source
-// names no drive at all.
+// sshfs's host:/path, an rclone remote, a loop image file. The device name is the
+// last path component with the suffix stripped, the same strip mount-monitor's
+// deviceOf makes, taken out of the escaped form findmnt printed and then
+// validated: a strict kernel name when it is one, otherwise a lookup label, and
+// a by-id link or a hostile source that is neither names no drive at all.
 function blockDeviceNameOf(value) {
-  const raw = sanitizePath(value).split("[")[0].trim();
+  const decoded = sanitizePath(unescapeFindmnt(value));
+  const raw = decoded.split("[")[0].trim();
   if (raw.indexOf("/dev/") !== 0) return null;
   const base = raw.lastIndexOf("/") >= 0 ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
-  return isBlockDeviceName(base) ? base : null;
+  if (isBlockDeviceName(base)) return base;
+  return isLookupLabel(base) ? base : null;
 }
 
 // `findmnt -n -o SOURCE /`: the first row that names a block device, plus the
@@ -1689,26 +1781,63 @@ function parseRootSource(text) {
   return sawRow ? { name: null, shown: null } : null;
 }
 
-// `lsblk -n -l -o KNAME,NAME,TYPE,PKNAME`, the flat device table. KNAME is what
-// /proc/diskstats calls the device, NAME is what a human calls it (an LVM volume
-// group reads vg--root there and dm-0 there), TYPE is what it is, PKNAME is the
-// row to walk up. A row whose kernel name is not a device name is not a device
-// row, and lsblk prints an empty PKNAME column for a whole disk, so a row with
-// only three fields has no parent.
+// `lsblk -P -o KNAME,NAME,TYPE,PKNAME`: the device table in pairs output, the
+// shape mount-monitor's own candidate read uses for the same reason. Pairs output
+// quotes every value, so a volume name containing a space stays one value and an
+// empty column stays an empty column instead of shifting TYPE and PKNAME onto the
+// wrong token, and it has no header row to strip (-n cannot be combined with -P).
+// KNAME is what /proc/diskstats calls the device, NAME is what a human calls it (an
+// LVM volume group reads vg--root there and dm-0 there, a LUKS volume its own
+// label), TYPE is what it is, PKNAME is the row to walk up. A row whose kernel name
+// is not a device name is not a device row. The flat column shape is still read, so
+// an lsblk that ignored the request still resolves - but a flat row whose columns
+// do not line up into name, type and at most one parent is skipped rather than
+// half-read, because a name containing a space is exactly what breaks a raw table
+// into the wrong tokens.
+var LSBLK_PAIR = /([A-Z_]+)="((?:[^"\\]|\\.)*)"/g;
+var LSBLK_FLAT_MAX_TOKENS = 4;
+
+function blockTreeRow(line) {
+  const trimmed = line.trim();
+  if (trimmed.length === 0 || trimmed.indexOf("#") === 0) return null;
+  let kname = null;
+  let name = null;
+  let type = "";
+  let pkname = null;
+  if (trimmed.indexOf("=") >= 0) {
+    const fields = {};
+    const pair = new RegExp(LSBLK_PAIR.source, "g");
+    let match;
+    while ((match = pair.exec(trimmed)) !== null)
+      fields[match[1].toLowerCase()] = lsblkUnescape(match[2]);
+    if (fields.kname === undefined) return null;
+    kname = fields.kname;
+    name = fields.name === undefined ? "" : fields.name;
+    type = fields.type === undefined ? "" : fields.type;
+    pkname = fields.pkname === undefined ? "" : fields.pkname;
+  } else {
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 3 || parts.length > LSBLK_FLAT_MAX_TOKENS) return null;
+    kname = parts[0];
+    name = parts[1];
+    type = parts[2];
+    pkname = parts.length > 3 ? parts[3] : "";
+  }
+  if (!isBlockDeviceName(kname)) return null;
+  return {
+    kname: kname,
+    name: isLookupLabel(name) ? name : kname,
+    type: String(type).toLowerCase().slice(0, 16),
+    pkname: isBlockDeviceName(pkname) ? pkname : null,
+  };
+}
+
 function parseBlockTree(text) {
   const rows = [];
   const lines = String(text === undefined || text === null ? "" : text).split(/\r?\n/);
   for (const line of lines) {
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 3) continue;
-    const kname = isBlockDeviceName(parts[0]) ? parts[0] : null;
-    if (kname === null) continue;
-    rows.push({
-      kname: kname,
-      name: isBlockDeviceName(parts[1]) ? parts[1] : kname,
-      type: String(parts[2]).toLowerCase().slice(0, 16),
-      pkname: parts.length > 3 && isBlockDeviceName(parts[3]) ? parts[3] : null,
-    });
+    const row = blockTreeRow(line);
+    if (row !== null) rows.push(row);
   }
   return rows;
 }
@@ -1717,12 +1846,17 @@ function parseBlockTree(text) {
 // that IS a drive. A chain that ends without one (a loop-backed image), a chain
 // that loops back on itself, a source with no row, or a chain deeper than the
 // cap is null: no drive, and no drive code. A drive-shaped row with a
-// non-physical name (zram, nbd, a loop) is null too.
+// non-physical name (zram, nbd, rbd, drbd, aoe, a loop) is null too.
 //
 // The name the code reports is the row's KNAME, the name the kernel and
 // /proc/diskstats use, and the name a partition table or a LUKS header could
-// not have written: lsblk's NAME column is a human name (an LVM volume or an md
-// array's own name) and is used only to find the row a mount source points at.
+// not have written. lsblk's NAME column is a human name - an LVM volume's, an md
+// array's, a LUKS volume's label - and is a way INTO the table only: it is
+// indexed after every KNAME has been indexed, and never takes a key another row's
+// KNAME already owns. A volume labelled with the name of a real partition is the
+// case that ordering decides, and the index is prototype-free for the same reason
+// a name can be written by whoever made the volume: it is built with no inherited
+// keys, so a volume called __proto__ indexes as a volume and nothing else.
 function isPhysicalDriveName(value) {
   if (!isBlockDeviceName(value)) return false;
   const prefix = /^[a-z]+/.exec(value);
@@ -1740,14 +1874,19 @@ function isDriveType(type) {
 
 function rootDriveOf(sourceName, tree) {
   if (sourceName === null || sourceName === undefined) return null;
+  if (!isLookupLabel(sourceName)) return null;
   const rows = tree === null || tree === undefined ? null : asList(tree);
   if (rows === null || rows.length === 0) return null;
-  const index = {};
+  const index = Object.create(null);
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     if (!isBlockDeviceName(row.kname)) continue;
     if (index[row.kname] === undefined) index[row.kname] = row;
-    if (isBlockDeviceName(row.name) && row.name !== row.kname && index[row.name] === undefined)
+  }
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    if (!isBlockDeviceName(row.kname)) continue;
+    if (isLookupLabel(row.name) && row.name !== row.kname && index[row.name] === undefined)
       index[row.name] = row;
   }
   let row = index[sourceName];

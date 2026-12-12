@@ -1,6 +1,6 @@
-loop0        disk.img     loop 
-loop1        loop1        loop 
-dm-0         vg--img      lvm loop0
-dm-1         vg--img-root lvm dm-0
-zram0        zram0        disk 
-sr0          sr0          rom  
+KNAME="loop0" NAME="disk.img" TYPE="loop" PKNAME=""
+KNAME="loop1" NAME="loop1" TYPE="loop" PKNAME=""
+KNAME="dm-0" NAME="vg--img" TYPE="lvm" PKNAME="loop0"
+KNAME="dm-1" NAME="vg--img-root" TYPE="lvm" PKNAME="dm-0"
+KNAME="zram0" NAME="zram0" TYPE="disk" PKNAME=""
+KNAME="sr0" NAME="sr0" TYPE="rom" PKNAME=""

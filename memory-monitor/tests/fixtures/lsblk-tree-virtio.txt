@@ -1,6 +1,6 @@
-vda          vda          disk 
-vda1         vda1         part vda
-vda2         vda2         part vda
-vda3         vda3         part vda
-zram0        zram0        disk 
-loop0        loop0        loop 
+KNAME="vda" NAME="vda" TYPE="disk" PKNAME=""
+KNAME="vda1" NAME="vda1" TYPE="part" PKNAME="vda"
+KNAME="vda2" NAME="vda2" TYPE="part" PKNAME="vda"
+KNAME="vda3" NAME="vda3" TYPE="part" PKNAME="vda"
+KNAME="zram0" NAME="zram0" TYPE="disk" PKNAME=""
+KNAME="loop0" NAME="loop0" TYPE="loop" PKNAME=""

@@ -990,7 +990,7 @@ test("DISK: an unreadable pressure file is the unknown row", () => {
 test("DISK: every root-drive read is a typed argv, and none of it is arithmetic in the widget", () => {
   same(Quattro.diskstatsArgs(), ["cat", "/proc/diskstats"]);
   same(Quattro.rootSourceArgs(), ["findmnt", "-n", "-o", "SOURCE", "/"]);
-  same(Quattro.blockTreeArgs(), ["lsblk", "-n", "-l", "-o", "KNAME,NAME,TYPE,PKNAME"]);
+  same(Quattro.blockTreeArgs(), ["lsblk", "-P", "-o", "KNAME,NAME,TYPE,PKNAME"]);
   // Naming the drive is the decision, and it is a sentence built from a name
   // isBlockDeviceName accepted, never from a mount source or a label.
   assert.equal(Quattro.rootDriveLabel("nvme2n1"), "Root drive nvme2n1");

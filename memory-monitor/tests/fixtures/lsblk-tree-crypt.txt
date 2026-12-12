@@ -1,6 +1,6 @@
-loop0        loop0        loop 
-nvme0n1      nvme0n1      disk 
-nvme0n1p1    nvme0n1p1    part nvme0n1
-nvme0n1p2    nvme0n1p2    part nvme0n1
-nvme0n1p3    nvme0n1p3    part nvme0n1
-dm-0         cryptroot    crypt nvme0n1p3
+KNAME="loop0" NAME="loop0" TYPE="loop" PKNAME=""
+KNAME="nvme0n1" NAME="nvme0n1" TYPE="disk" PKNAME=""
+KNAME="nvme0n1p1" NAME="nvme0n1p1" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme0n1p2" NAME="nvme0n1p2" TYPE="part" PKNAME="nvme0n1"
+KNAME="nvme0n1p3" NAME="nvme0n1p3" TYPE="part" PKNAME="nvme0n1"
+KNAME="dm-0" NAME="cryptroot" TYPE="crypt" PKNAME="nvme0n1p3"

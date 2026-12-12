@@ -293,11 +293,26 @@ calibrated curves, codes watch discrete faults):
   list.
 - **DISK** - the physical drive under `/` busy past a bar, with the machine's
   own IO stall score agreeing. The mount table's source for `/` is walked through
-  the kernel's own device table (`lsblk -n -l -o KNAME,NAME,TYPE,PKNAME`) to the
+  the kernel's own device table (`lsblk -P -o KNAME,NAME,TYPE,PKNAME`: pairs
+  output, the shape mount-monitor's own candidate read uses, because a volume name
+  with a space in it stays one quoted value instead of breaking one row into the
+  wrong tokens) to the
   drive it sits on — a whole disk, or an md array, which is itself the drive —
   so a partition, an LVM or LUKS mapper or a crypt container all end at one
   drive, `nvme2n1` on the rig, and an md root stops at the array, never a
-  member disk. That drive's
+  member disk. Rows are matched on `KNAME`, the kernel's own name and the name
+  `/proc/diskstats` answers to. `NAME` is what a human calls an LVM volume, an md
+  array or a LUKS volume, whoever formatted the volume wrote it, and it is a way
+  into the table and nothing more: it never becomes the reported drive and never
+  takes a key another row's `KNAME` already owns, because a volume labelled
+  `nvme2n1p2` would otherwise move this machine's root onto a disk it is not on.
+  `findmnt`'s hex escapes are undone before a source is used, so
+  `/dev/mapper/my\x20disk` is the volume `my disk` and reaches the disk under it.
+  A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
+  loop, `zram` or a ram device — is not physical media and gets no drive half at
+  all: the row stays the honest unknown row that says the root drive could not be
+  resolved. A kernel that exports a remote or mirrored volume as a block device
+  does not say so in `TYPE`, and the name is what says it. That drive's
   own busy time (`/proc/diskstats` field 13, `io_ticks`, milliseconds with a
   request in flight) becomes a percent of the wall time between two samples. The
   band is the **milder** of the two halves, each judged against its own bars:
@@ -314,8 +329,7 @@ calibrated curves, codes watch discrete faults):
   low raises nothing either: a drive busy with nobody waiting on it is workload,
   not a stall. A drive that cannot be resolved, is not in `diskstats`, or cannot
   be measured is an unknown row naming which of those it is, never a guess and
-  never a red, and a loop, zram, NBD or ram-device "disk" is not a physical drive
-  and gets no drive half at all. The named drive appears in the row, the hover
+  never a red. The named drive appears in the row, the hover
   (`Drive: root drive nvme2n1, 40.0% busy, io pressure avg60 31.4`), the
   diagnosis and the note. The pressure bars are honest first cuts; the drive's
   own bars are set above the measured background, not guessed. Swap stays the
@@ -473,7 +487,7 @@ process liveness, unit properties, a journaled delta and a pressure file. Their
 decision state is session-only — the kernel log cursor, the layer climb memory
 and the disk amber run — and a shell restart re-baselines all of it. The three
 root-drive reads of round 14 (`cat /proc/diskstats` every cycle, and
-`findmnt -n -o SOURCE /` plus `lsblk -n -l -o KNAME,NAME,TYPE,PKNAME` once per
+`findmnt -n -o SOURCE /` plus `lsblk -P -o KNAME,NAME,TYPE,PKNAME` once per
 session, retried only when one of them fails) ride this same cycle too, and the
 root source read asks the mount table for its source column and nothing else —
 never a size, never a `statfs` — so a wedged mount cannot stall it. Round
@@ -621,12 +635,16 @@ check, and `qmllint` on the QML. `tests/disk-drive.test.mjs` is round 14's
 contract: the rig's own `findmnt`, `lsblk` and `/proc/diskstats` captures (an
 idle pair 3003 ms wide and a busy pair bracketing an `O_DIRECT` read of a real
 324 MB file, which is what proves which field of the row is the drive's own busy
-time - a whole disk is never less busy than any partition on it), the parent
-walk from a partition, an LVM or LUKS mapper and an md array to one drive —
-the array itself for md, never a member disk — and the refusals (loop-backed
-root images, `zram0`, NBD, optical drives,
+time - a whole disk is never less busy than any partition on it), the device
+table read in pairs output and the flat columns it still tolerates when they line
+up, the parent walk from a partition, an LVM or LUKS mapper and an md array to one
+drive — the array itself for md, never a member disk — and the refusals
+(loop-backed root images, `zram0`, NBD, `rbd`, `drbd`, AoE, optical drives,
 ram devices, a `/dev/fuse` mount, a tmpfs or remote root, a name a hostile
-subvolume tried to write), the both-halves corroboration matrix (pressure alone
+subvolume tried to write, a volume whose human `NAME` is another row's kernel
+`KNAME`), a mapper volume whose name `findmnt` escaped
+(`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), the
+both-halves corroboration matrix (pressure alone
 raises nothing, a pegged drive alone raises nothing, the milder half sets the
 band), what an unknown half degrades to, and the hover, diagnosis and note copy
 that names the drive. `tests/round8.test.mjs` pins the captain's
