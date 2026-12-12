@@ -293,9 +293,11 @@ calibrated curves, codes watch discrete faults):
   list.
 - **DISK** - the physical drive under `/` busy past a bar, with the machine's
   own IO stall score agreeing. The mount table's source for `/` is walked through
-  the kernel's own device table (`lsblk -o KNAME,TYPE,PKNAME`) to the whole
-  physical drive it sits on — a partition, an LVM or LUKS mapper, an md array or
-  a crypt container all end at one drive, `nvme2n1` on the rig — and that drive's
+  the kernel's own device table (`lsblk -n -l -o KNAME,NAME,TYPE,PKNAME`) to the
+  drive it sits on — a whole disk, or an md array, which is itself the drive —
+  so a partition, an LVM or LUKS mapper or a crypt container all end at one
+  drive, `nvme2n1` on the rig, and an md root stops at the array, never a
+  member disk. That drive's
   own busy time (`/proc/diskstats` field 13, `io_ticks`, milliseconds with a
   request in flight) becomes a percent of the wall time between two samples. The
   band is the **milder** of the two halves, each judged against its own bars:
@@ -620,8 +622,9 @@ contract: the rig's own `findmnt`, `lsblk` and `/proc/diskstats` captures (an
 idle pair 3003 ms wide and a busy pair bracketing an `O_DIRECT` read of a real
 324 MB file, which is what proves which field of the row is the drive's own busy
 time - a whole disk is never less busy than any partition on it), the parent
-walk from a partition, an LVM or LUKS mapper and an md array to one physical
-drive and the refusals (loop-backed root images, `zram0`, NBD, optical drives,
+walk from a partition, an LVM or LUKS mapper and an md array to one drive —
+the array itself for md, never a member disk — and the refusals (loop-backed
+root images, `zram0`, NBD, optical drives,
 ram devices, a `/dev/fuse` mount, a tmpfs or remote root, a name a hostile
 subvolume tried to write), the both-halves corroboration matrix (pressure alone
 raises nothing, a pegged drive alone raises nothing, the milder half sets the
