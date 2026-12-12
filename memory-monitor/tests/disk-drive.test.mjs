@@ -271,8 +271,11 @@ test("a mount source cannot write its own name into the drive name", () => {
   // The bracket suffix is findmnt's own (/dev/nvme2n1p2[/@]) and a subvolume
   // name is written by whoever made the subvolume. It is cut before the name is
   // validated, so the drive is still the drive and the hostile text is no part
-  // of the answer. findmnt hex-escapes what is not printable ASCII, which is
-  // how a spaced subvol name arrives as one token.
+  // of the answer. The whole line is the one SOURCE value findmnt printed, raw
+  // or escaped: default mode hex-escapes only non-printable bytes, and this
+  // fixture's \xHH form is raw mode's shape, the decoder's other accepted
+  // input. The bracket is cut from the decoded value either way, never split
+  // on the spaces inside it.
   same(Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt")),
     { name: "nvme2n1p2", shown: "/dev/nvme2n1p2[/data\\x20sub;rm\\x20-rf\\x20/]", via: "kname" });
   const hostileParse = Quattro.parseRootSource(fixture("root-source-hostile-subvol.txt"));
@@ -583,8 +586,10 @@ test("a mapper root named after another disk's kernel name stays on its own disk
 test("a volume name's whitespace run is kept exactly, so a volume finds its own disk", () => {
   // Third second look, defect D1. The root is on the device-mapper volume "a  b"
   // (two spaces) on sdc, and another volume on the same machine is named "a b"
-  // (one space) on sda. findmnt escapes the spaces; the decoded source has to
-  // reach the device table as the name lsblk printed there. A key with one of the
+  // (one space) on sda. The \xHH form this fixture carries is the decoder's
+  // other accepted input, raw mode's shape; default mode, the argv this read
+  // runs, prints the spaces raw. Either way the decoded source has to reach
+  // the device table as the name lsblk printed there. A key with one of the
   // two spaces collapsed finds the other volume, and a red then names and measures
   // the wrong drive.
   const src = Quattro.parseRootSource(fixture("root-source-mapper-run.txt"));
@@ -695,7 +700,9 @@ test("a control character in a volume name is refused, not softened into a space
 test("a volume name's trailing space is part of its key and is not trimmed into a twin's", () => {
   // Fifth independent look, defect 2. parseRootSource trimmed the whole line
   // before asking anything about it, and findmnt's DEFAULT mode prints a real
-  // space raw (it escapes only bytes outside printable ASCII), so a volume named
+  // space raw (it hex-escapes only non-printable bytes and a backslash whose
+  // next character is x; every printable byte, non-ASCII included, prints raw),
+  // so a volume named
   // "vol " lost the space that makes it a DIFFERENT volume from a machine's other
   // volume named "vol", and the root was measured and named on the disk under the
   // other one. Only the line terminator may come off, and a line is skipped only
@@ -816,16 +823,20 @@ test("a network or mirrored block device is not a physical root drive", () => {
   }
 });
 
-test("a device-mapper name findmnt escaped is still the root drive", () => {
-  // findmnt hex-escapes every byte outside printable ASCII, so a dm, LVM or md volume
-  // whose own name contains a space prints as /dev/mapper/my\x20disk. Kept escaped,
-  // the name is not a legal device name, the source is reported as a root that is not
-  // on a physical drive at all, and the drive behind it is never measured.
+test("a device-mapper name in findmnt's escaped form is still the root drive", () => {
+  // findmnt's -r raw mode hex-escapes the space, control bytes, the backslash
+  // and non-ASCII, so a dm, LVM or md volume whose own name contains a space
+  // prints as /dev/mapper/my\x20disk there; default mode, the argv this read
+  // runs, prints the space raw, and the escaped form here is the decoder's
+  // other accepted input. Kept escaped, the name is not a legal device name, the
+  // source is reported as a root that is not on a physical drive at all, and
+  // the drive behind it is never measured.
   same(Quattro.parseRootSource(fixture("root-source-mapper-spaced.txt")),
     { name: "my disk", shown: "/dev/mapper/my\\x20disk", via: "name" },
     "an escaped mapper name is a name-path source");
-  // A non-ASCII name arrives as a run of escaped bytes and decodes as one run, the
-  // way mount-monitor's unescapeFindmnt reads every column it splits.
+  // A non-ASCII name arrives as a run of escaped bytes from raw mode (default
+  // mode prints it raw) and decodes as one run, the way mount-monitor's
+  // unescapeFindmnt reads every column it splits.
   same(Quattro.parseRootSource("/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid\n"),
     { name: "亜舟 raid", shown: "/dev/mapper/\\xe4\\xba\\x9c\\xe8\\x88\\x9f\\x20raid", via: "name" });
   // The lsblk side of the same name: pairs output escapes the non-ASCII bytes with

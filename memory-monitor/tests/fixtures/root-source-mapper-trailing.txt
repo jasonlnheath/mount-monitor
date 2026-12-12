@@ -1,8 +1,10 @@
 # Fixture note: a synthetic stand-in for `findmnt -n -o SOURCE /` on a machine
 # whose root volume is named with a SPACE AT ITS END - the volume's name is
 # "vol " and findmnt's DEFAULT output prints that space raw, with no \x20
-# escaping, because the default mode escapes only bytes outside printable ASCII
-# and a space is printable. The trailing space on the next line is the fixture.
+# escaping, because the default mode hex-escapes only non-printable bytes and a
+# backslash whose next character is x, and a space, like every printable byte
+# and non-ASCII text, prints raw. The trailing space on the next line is the
+# fixture.
 # parseRootSource may take off the line terminator and nothing else: this same
 # machine has a DIFFERENT volume named "vol" on a DIFFERENT disk, and a key with
 # its space trimmed off is that other volume's key. Not something this rig has;

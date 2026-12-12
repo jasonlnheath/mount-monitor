@@ -1674,14 +1674,18 @@ function isBlockDeviceName(value) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/.test(s);
 }
 
-// findmnt hex-escapes every byte outside printable ASCII, and the backslash
-// itself, inside its own columns: a device-mapper volume named "my disk" prints
-// as /dev/mapper/my\x20disk. The escape is undone before the name is validated -
-// the same rule mount-monitor's unescapeFindmnt applies to every column it reads
-// - so an escaped space is a space and not an illegal character, and an escaped
-// control character is a control character the validator can actually see. A name
-// that really contains the four characters \x20 arrives as \x5cx20... and stays
-// itself.
+// The \xHH escape form, undone before the name is validated - the same rule
+// mount-monitor's unescapeFindmnt applies to every column it reads. What is
+// escaped depends on the printer: findmnt's default mode (the argv
+// rootSourceArgs runs) hex-escapes a non-printable byte and a backslash whose
+// next character is x, and prints every printable byte, spaces and non-ASCII
+// included, raw; findmnt's -r raw mode, mount-monitor's lane and the shape the
+// \x20 fixtures carry, escapes the space and non-ASCII too; lsblk's pairs
+// output escapes its own set, spelled out at parseBlockTree below. Whichever
+// form a column arrived in, an escaped space is a space and not an illegal
+// character, and an escaped control character is a control character the
+// validator can actually see. A name that really contains the four characters
+// \x20 arrives as \x5cx20... and stays itself.
 function unescapeFindmnt(text) {
   const s = String(text === undefined || text === null ? "" : text);
   if (s.indexOf("\\x") < 0) return s;
@@ -1757,7 +1761,7 @@ function isLookupLabel(value) {
 // else in that column names no drive: tmpfs, proc, an overlay, a squashfs image, a
 // FUSE mount, sshfs's host:/path, an rclone remote, a loop image file. The device
 // name is the last path component with the suffix stripped, the same strip
-// mount-monitor's deviceOf makes, taken out of the escaped form findmnt printed and
+// mount-monitor's deviceOf makes, taken out of the form findmnt printed and
 // then validated: a strict kernel name when it is one, otherwise a lookup label, and
 // a by-id link or a hostile source that is neither names no drive at all. Which
 // namespace it came from travels with it: one component under /dev/ is the kernel's
@@ -1817,10 +1821,12 @@ function parseRootSource(text) {
   for (const raw of lines) {
     // Only the line terminator comes off, and a line is skipped only when it is
     // BLANK after trimming - the blank-line test, never the key. findmnt's default
-    // mode escapes only bytes outside printable ASCII, so a space at either end of
-    // a volume's name is printed raw and belongs to that name: trimming the line
-    // here would hand this key to whichever OTHER volume on the machine is named
-    // the same without the space, and the root would be measured on its disk.
+    // mode hex-escapes a non-printable byte and a backslash whose next character
+    // is x, and prints every printable byte, spaces and non-ASCII included, raw,
+    // so a space at either end of a volume's name is printed raw and belongs to
+    // that name: trimming the line here would hand this key to whichever OTHER
+    // volume on the machine is named the same without the space, and the root
+    // would be measured on its disk.
     const shown = String(raw).replace(/\r$/, "");
     if (shown.trim().length === 0) continue;
     sawRow = true;

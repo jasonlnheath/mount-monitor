@@ -672,10 +672,13 @@ subvolume tried to write, a volume whose human `NAME` is another row's kernel
 `KNAME`, and the two namespaces kept apart — `/dev/mapper/nvme2n1p2` over one
 disk answered by its volume row while `/dev/nvme2n1p2` on another stays on its
 own disk, a named md array reached through `/dev/md/<name>` answered by the
-array and never a member), a mapper volume whose name `findmnt` escaped
-(`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), a
-non-ASCII volume name arriving as `\xHH`-escaped bytes from both `findmnt` and
-pairs output and resolving through them to its own disk, a
+array and never a member), a mapper volume whose spaced name is read in
+`findmnt`'s `\xHH`-escaped form (`/dev/mapper/my\x20disk`, raw mode's shape and
+the decoder's other accepted input — default mode, the argv this read runs,
+prints the space raw — resolved and measured as the disk behind it), a
+non-ASCII volume name arriving as `\xHH`-escaped bytes from pairs output and
+`findmnt`'s raw mode (default mode prints it raw) and resolving through them to
+its own disk, a
 volume whose name holds a run of two spaces resolving to its own disk and never
 the similar single-spaced volume's, in either row order, and a volume name
 holding a tab or a NUL refused outright rather than aliased onto that
