@@ -450,22 +450,24 @@ test("a network or mirrored block device is not a physical root drive", () => {
   // capture still resolves.
   same(Quattro.rootDriveOf("nvme2n1p2", tree),
     { device: "nvme2n1", name: "nvme2n1", type: "disk", hops: 1 });
-  // End to end: an rbd root, machine IO pressure far over the machine's own red bar,
-  // and the drive half never corroborates it. Nothing fires and the row says it is
-  // unknown rather than naming a drive.
-  const w = widget({ source: fixture("root-source-rbd.txt"), tree: fixture("lsblk-tree-net.txt"),
-    stats: fixture("diskstats-no-root.txt") });
-  const first = w.sample(0, 0);
-  assert.equal(first.resolved, false);
-  assert.equal(first.reason, "device-unresolved");
-  w.poll(1900, POLL_MS, 45.0);
-  const held = w.poll(1900, POLL_MS, 45.0);
-  assert.equal(held.entry.band, 1, "an unknown drive half is the caution row, never a red");
-  assert.equal(held.entry.sev, "a");
-  assert.equal(held.entry.issue, "Root drive unknown, its device could not be resolved.");
-  assert.equal(held.entry.alert.detail.device, null);
-  assert.equal(held.next.amberRuns, 0, "pressure with no physical root drive sustains nothing");
-  assert.equal(w.drive.reason, "device-unresolved");
+  // End to end: an rbd or drbd root, machine IO pressure far over the machine's own
+  // red bar, and the drive half never corroborates it. Nothing fires and the row
+  // says it is unknown rather than naming a drive.
+  for (const sourceFile of ["root-source-rbd.txt", "root-source-drbd.txt"]) {
+    const w = widget({ source: fixture(sourceFile), tree: fixture("lsblk-tree-net.txt"),
+      stats: fixture("diskstats-no-root.txt") });
+    const first = w.sample(0, 0);
+    assert.equal(first.resolved, false, `${sourceFile} names no root drive`);
+    assert.equal(first.reason, "device-unresolved", `${sourceFile} resolves to no drive`);
+    w.poll(1900, POLL_MS, 45.0);
+    const held = w.poll(1900, POLL_MS, 45.0);
+    assert.equal(held.entry.band, 1, "an unknown drive half is the caution row, never a red");
+    assert.equal(held.entry.sev, "a");
+    assert.equal(held.entry.issue, "Root drive unknown, its device could not be resolved.");
+    assert.equal(held.entry.alert.detail.device, null);
+    assert.equal(held.next.amberRuns, 0, "pressure with no physical root drive sustains nothing");
+    assert.equal(w.drive.reason, "device-unresolved");
+  }
 });
 
 test("a device-mapper name findmnt escaped is still the root drive", () => {
