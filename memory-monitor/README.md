@@ -314,8 +314,12 @@ calibrated curves, codes watch discrete faults):
   unresolved rather than naming a disk the root is not on. The name reported,
   displayed and looked up in `/proc/diskstats` is always a validated `KNAME`; a
   `NAME` match is a bounded way into the table and nothing more.
-  `findmnt`'s hex escapes are undone before a source is used, so
-  `/dev/mapper/my\x20disk` is the volume `my disk` and reaches the disk under it.
+  `findmnt`'s hex escapes are undone before a source is used, and the decoded
+  name keeps its whitespace exactly — a name-namespace source is the key into
+  `lsblk`'s verbatim `NAME` column, and a run of spaces or a space at either
+  end belongs to the volume's own name, never collapsed or trimmed into a
+  similar volume's — so `/dev/mapper/my\x20disk` is the volume
+  `my disk` and reaches the disk under it.
   A drive-shaped row with a network or pseudo name — `rbd`, `drbd`, AoE, NBD,
   loop, `zram` or a ram device — is not physical media and gets no drive half at
   all: the row stays the honest unknown row that says the root drive could not be
@@ -654,7 +658,9 @@ subvolume tried to write, a volume whose human `NAME` is another row's kernel
 disk answered by its volume row while `/dev/nvme2n1p2` on another stays on its
 own disk, a named md array reached through `/dev/md/<name>` answered by the
 array and never a member), a mapper volume whose name `findmnt` escaped
-(`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), the
+(`/dev/mapper/my\x20disk`, resolved and measured as the disk behind it), a
+volume whose name holds a run of two spaces resolving to its own disk and never
+the similar single-spaced volume's, in either row order, the
 both-halves corroboration matrix (pressure alone
 raises nothing, a pegged drive alone raises nothing, the milder half sets the
 band), what an unknown half degrades to, and the hover, diagnosis and note copy
