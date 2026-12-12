@@ -1017,7 +1017,10 @@ test("allCodes: drives and system faults share the ONE column, most critical at 
     { type: "hd", key: "partuuid:aabb", id: "mem-2b4e1c05", band: 1, pct: 91, target: "/mnt/models", ro: false },
   ]);
   const gpu = Quattro.gpuSysCode(fixture("gpu-wedge-journal.txt"), 0);
-  const disk = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-amber.txt")), true, { amberRuns: 1 }).entry;
+  const disk = Quattro.diskSysCode(Quattro.parseIoPsi(fixture("io-psi-amber.txt")), true,
+    driveBusy(70.0), { amberRuns: 1 }, 5000).entry;
+  assert.equal(disk.issue, "Root drive nvme2n1 stalls: 70.0% busy, IO pressure 12.6 held 2 polls.",
+    "the column carries a genuine sustained amber DISK row, not an unknown-drive caution row");
   const merged = Quattro.allCodes(driveAmber, [gpu, disk]);
   assert.equal(merged.length, 3);
   assert.equal(merged[0].code, gpu.code, "the wedge rides at the top");
