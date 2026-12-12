@@ -561,6 +561,57 @@ test("a mapper root named after another disk's kernel name stays on its own disk
     "another disk's busy time is not this root's drive half, and raises no code");
 });
 
+test("a volume name's whitespace run is kept exactly, so a volume finds its own disk", () => {
+  // Third second look, defect D1. The root is on the device-mapper volume "a  b"
+  // (two spaces) on sdc, and another volume on the same machine is named "a b"
+  // (one space) on sda. findmnt escapes the spaces; the decoded source has to
+  // reach the device table as the name lsblk printed there. A key with one of the
+  // two spaces collapsed finds the other volume, and a red then names and measures
+  // the wrong drive.
+  const src = Quattro.parseRootSource(fixture("root-source-mapper-run.txt"));
+  same(src, { name: "a  b", shown: "/dev/mapper/a\\x20\\x20b", via: "name" },
+    "two escaped spaces decode to two spaces");
+  for (const text of [fixture("lsblk-tree-mapper-run.txt"), fixture("lsblk-tree-mapper-run-rev.txt")]) {
+    const tree = Quattro.parseBlockTree(text);
+    same(Quattro.rootDriveOf(src.name, tree, src.via),
+      { device: "sdc", name: "sdc", type: "disk", hops: 2 },
+      "the double-spaced volume resolves to the disk under it, in either row order");
+    same(Quattro.rootDriveOf("a b", tree, "name"),
+      { device: "sda", name: "sda", type: "disk", hops: 2 },
+      "the single-spaced volume still resolves to its own disk");
+  }
+  // A single escaped space is still one space, and a name whose space sits at the
+  // end is still its own name. Both were reachable before and must stay so.
+  same(Quattro.parseRootSource("/dev/mapper/a\\x20b\n"),
+    { name: "a b", shown: "/dev/mapper/a\\x20b", via: "name" });
+  same(Quattro.parseRootSource("/dev/mapper/my\\x20\n"),
+    { name: "my ", shown: "/dev/mapper/my\\x20", via: "name" },
+    "a trailing space belongs to the name and is not trimmed off the key");
+
+  // End to end: the drive measured and named is sdc, the disk under the root's own
+  // volume. sdc is stood up out of the rig's own sda rows because a dm volume needs
+  // root, a disk and dmsetup to build, so only this one row set is synthetic.
+  const both = RIG_STATS + "\n" + RIG_STATS.replace(/\bsda/g, "sdc");
+  const run = { source: fixture("root-source-mapper-run.txt"),
+    tree: fixture("lsblk-tree-mapper-run.txt"), stats: both };
+  const own = widget(Object.assign({ device: "sdc" }, run));
+  const base = own.sample(0, 0);
+  assert.equal(base.device, "sdc", "the root is measured on the disk under its own volume");
+  const red = own.poll(1900, POLL_MS, 31.0);
+  assert.equal(red.entry.issue,
+    "Root drive sdc stalls: 95.0% busy, IO pressure 31.0 over the red bar.");
+  assert.equal(red.entry.alert.detail.device, "sdc");
+  // The other half: pegging the volume this root is NOT on raises nothing, because
+  // the root's own disk idled the whole window.
+  const wrong = widget(Object.assign({ device: "sda" }, run));
+  wrong.sample(0, 0);
+  const peggedOther = wrong.poll(1990, POLL_MS, 45.0);
+  assert.equal(wrong.drive.device, "sdc");
+  assert.equal(wrong.drive.busyPct, 0, "the root's own disk was idle the whole window");
+  assert.equal(peggedOther.entry, null,
+    "another disk's busy time is not this root's drive half, and raises no code");
+});
+
 test("a network or mirrored block device is not a physical root drive", () => {
   // lsblk calls all of these TYPE disk. A kernel that exports a remote or mirrored
   // volume as a block device has no reason to say so in the TYPE column, and an

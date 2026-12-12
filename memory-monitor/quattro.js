@@ -1769,9 +1769,26 @@ function isLookupLabel(value) {
 // namespace it came from travels with it: one component under /dev/ is the kernel's
 // name, anything deeper is a name path, and rootDriveOf answers each against its own
 // lsblk column.
+// The decoded mount source IS the lookup key, and the column it looks into holds
+// lsblk's NAME verbatim, so the key has to stay the exact string findmnt printed.
+// A device-mapper, LVM or md volume name may hold a run of spaces, or a space at
+// either end, and a key that lost one of them finds a DIFFERENT volume's disk - the
+// same wrong-drive naming the two namespaces above exist to rule out. So the source
+// gets only its control characters replaced (with a space, and isLookupLabel refuses
+// a name that still holds one): no collapsing whitespace runs, no trimming. What
+// this file reports and displays goes through sanitizePath and sanitizeText, which
+// do collapse and trim, because a sentence is not a key.
+var SOURCE_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function decodedSourcePath(value) {
+  return String(value === undefined || value === null ? "" : value)
+    .replace(SOURCE_CONTROL_CHARS, " ")
+    .slice(0, DEVICE_PATH_MAX);
+}
+
 function blockDeviceNameOf(value) {
-  const decoded = sanitizePath(unescapeFindmnt(value));
-  const raw = decoded.split("[")[0].trim();
+  const decoded = decodedSourcePath(unescapeFindmnt(value));
+  const raw = decoded.split("[")[0];
   if (raw.indexOf("/dev/") !== 0) return null;
   const rest = raw.slice("/dev/".length);
   if (rest.length === 0) return null;

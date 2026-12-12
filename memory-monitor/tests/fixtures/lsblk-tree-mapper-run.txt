@@ -1,0 +1,13 @@
+# Shape-true stand-in for the machine the third second look built: two
+# device-mapper volumes whose names differ only in the length of a whitespace
+# run - "a b" (one space) on sda, "a  b" (two spaces) on sdc - with the root on
+# the second. A key that lost one of the two spaces finds the other volume's
+# disk, so this row order and its reverse are both kept. Building either volume
+# needs dmsetup, root and a disk, so the capture is shape-true rather than
+# measured on the rig.
+KNAME="dm-7" NAME="a b" TYPE="crypt" PKNAME="sda2"
+KNAME="sda2" NAME="sda2" TYPE="part" PKNAME="sda"
+KNAME="sda" NAME="sda" TYPE="disk" PKNAME=""
+KNAME="dm-8" NAME="a  b" TYPE="crypt" PKNAME="sdc2"
+KNAME="sdc2" NAME="sdc2" TYPE="part" PKNAME="sdc"
+KNAME="sdc" NAME="sdc" TYPE="disk" PKNAME=""
